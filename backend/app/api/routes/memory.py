@@ -1,22 +1,30 @@
 """
-Memory Recall Endpoints
+Memory API Endpoints
 
-Semantic search over stored conversation memories.
+Search and manage stored memories.
 """
 
-from typing import List, Optional
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+from typing import Optional
 
-from fastapi import APIRouter
-from pydantic import BaseModel
-
-from app.memory.memory_retriever import memory_retriever
-from app.memory.vector_store import Memory, vector_store
+from app.memory.memory_retriever import get_memory_retriever
+from app.memory.vector_store import get_vector_store
 
 router = APIRouter()
 
 
+class MemorySearchRequest(BaseModel):
+    """Memory search request."""
+
+    query: str = Field(..., min_length=1, max_length=500)
+    n_results: int = Field(default=5, ge=1, le=20)
+    session_id: Optional[str] = None
+    category: Optional[str] = None
+
+
 class MemoryResult(BaseModel):
-    """Memory search result."""
+    """A single memory result."""
 
     id: str
     text: str
@@ -26,81 +34,107 @@ class MemoryResult(BaseModel):
     score: float
 
 
-class SearchRequest(BaseModel):
-    """Memory search request."""
+class MemorySearchResponse(BaseModel):
+    """Search response."""
 
-    query: str
-    n_results: int = 5
-    session_id: Optional[str] = None
-    category: Optional[str] = None
-    min_score: float = 0.3
-
-
-class SearchResponse(BaseModel):
-    """Memory search response."""
-
-    results: List[MemoryResult]
+    results: list[MemoryResult]
     query: str
     total_memories: int
 
 
-@router.post("/search", response_model=SearchResponse)
-async def search_memories(request: SearchRequest):
+@router.post("/search", response_model=MemorySearchResponse)
+async def search_memories(request: MemorySearchRequest):
     """
-    Search memories using natural language query.
+    Search memories using natural language.
 
-    Returns semantically similar memories sorted by relevance.
+    Performs semantic search over stored conversations.
     """
-    memories = memory_retriever.search(
+    retriever = get_memory_retriever()
+    results = await retriever.search(
         query=request.query,
         n_results=request.n_results,
         session_id=request.session_id,
         category=request.category,
-        min_score=request.min_score,
     )
 
-    return SearchResponse(
-        results=[
-            MemoryResult(
-                id=m.id,
-                text=m.text,
-                session_id=m.session_id,
-                timestamp=m.timestamp.isoformat(),
-                category=m.category,
-                score=m.score,
-            )
-            for m in memories
-        ],
+    store = get_vector_store()
+    total = await store.count()
+
+    return MemorySearchResponse(
+        results=[MemoryResult(**r.to_dict()) for r in results],
         query=request.query,
-        total_memories=vector_store.count,
+        total_memories=total,
     )
 
 
 @router.get("/search")
-async def quick_search(q: str, n: int = 5):
-    """Quick memory search via query parameter."""
-    memories = memory_retriever.search(query=q, n_results=n)
+async def search_memories_get(
+    q: str,
+    n_results: int = 5,
+    session_id: Optional[str] = None,
+):
+    """GET endpoint for memory search."""
+    retriever = get_memory_retriever()
+    results = await retriever.search(
+        query=q,
+        n_results=n_results,
+        session_id=session_id,
+    )
+
+    store = get_vector_store()
+    total = await store.count()
 
     return {
-        "results": [m.to_dict() for m in memories],
+        "results": [r.to_dict() for r in results],
         "query": q,
+        "total_memories": total,
+    }
+
+
+@router.get("/stats")
+async def memory_stats():
+    """Get memory store statistics."""
+    store = get_vector_store()
+    await store.initialize()
+    total = await store.count()
+
+    return {
+        "total_memories": total,
+        "status": "ready",
     }
 
 
 @router.delete("/{memory_id}")
 async def delete_memory(memory_id: str):
     """Delete a specific memory."""
-    deleted = vector_store.delete_by_id(memory_id)
+    store = get_vector_store()
+    await store.initialize()
+    deleted = await store.delete_by_id(memory_id)
 
-    if deleted:
-        return {"status": "deleted", "memory_id": memory_id}
-    else:
-        return {"status": "not_found", "memory_id": memory_id}
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Memory not found")
+
+    return {"status": "deleted", "memory_id": memory_id}
 
 
-@router.get("/stats")
-async def memory_stats():
-    """Get memory store statistics."""
-    return {
-        "total_memories": vector_store.count,
-    }
+@router.delete("/session/{session_id}")
+async def delete_session_memories(session_id: str):
+    """Delete all memories for a session."""
+    store = get_vector_store()
+    await store.initialize()
+    count = await store.delete_by_session(session_id)
+
+    return {"status": "deleted", "session_id": session_id, "count": count}
+
+
+@router.post("/clear")
+async def clear_all_memories():
+    """
+    Clear all memories.
+
+    WARNING: This is permanent and cannot be undone.
+    """
+    store = get_vector_store()
+    await store.clear()
+
+    return {"status": "cleared"}

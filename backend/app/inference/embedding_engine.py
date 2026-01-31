@@ -1,107 +1,209 @@
 """
-Embedding Engine - Semantic Memory Search
+Embedding Engine for Memory Search
 
-Generates embeddings for conversation segments using MiniLM.
-Runs on CPU to preserve GPU VRAM for Whisper and LLM.
+Uses sentence-transformers on CPU to preserve VRAM for Whisper/LLM.
+Provides semantic embeddings for memory indexing and retrieval.
 """
 
-from typing import List
+import asyncio
+import logging
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional
 
 import numpy as np
 
-from app.config import settings
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class EmbeddingResult:
+    """Result from embedding generation."""
+
+    embeddings: list[list[float]]
+    texts: list[str]
+    model: str
+    generation_ms: float
 
 
 class EmbeddingEngine:
     """
-    Sentence embedding engine using MiniLM.
+    Embedding engine using sentence-transformers.
 
-    Runs on CPU to save GPU memory for more demanding models.
+    Runs on CPU to preserve GPU VRAM for Whisper and LLM.
+    Thread-safe for concurrent access.
     """
 
-    def __init__(self) -> None:
-        self._model = None
+    def __init__(
+        self,
+        model_name: str = "all-MiniLM-L6-v2",
+        device: str = "cpu",
+        models_dir: Optional[Path] = None,
+        batch_size: int = 32,
+    ):
+        self._model_name = model_name
+        self._device = device
+        self._models_dir = models_dir
+        self._batch_size = batch_size
+
+        self._model: Any = None
         self._loaded = False
+        self._lock = asyncio.Lock()
 
-    async def load(self) -> None:
-        """Load embedding model into memory."""
-        if self._loaded:
-            return
+        # Stats
+        self._total_embeddings = 0
+        self._total_texts = 0
+        self._total_generation_ms = 0.0
 
-        try:
-            from sentence_transformers import SentenceTransformer
+    async def load(self) -> bool:
+        """Load the embedding model."""
+        async with self._lock:
+            if self._loaded:
+                return True
 
-            self._model = SentenceTransformer(
-                settings.EMBEDDING_MODEL,
-                device=settings.EMBEDDING_DEVICE,
-            )
-            self._loaded = True
-        except ImportError:
-            self._model = None
-            self._loaded = True
+            try:
+                logger.info(f"Loading embedding model: {self._model_name}")
+                start = time.monotonic()
+
+                from sentence_transformers import SentenceTransformer
+
+                # Try local path first, then download
+                if self._models_dir:
+                    local_path = self._models_dir / self._model_name
+                    if local_path.exists():
+                        self._model = await asyncio.to_thread(
+                            SentenceTransformer,
+                            str(local_path),
+                            device=self._device,
+                        )
+                    else:
+                        self._model = await asyncio.to_thread(
+                            SentenceTransformer,
+                            self._model_name,
+                            device=self._device,
+                        )
+                else:
+                    self._model = await asyncio.to_thread(
+                        SentenceTransformer,
+                        self._model_name,
+                        device=self._device,
+                    )
+
+                elapsed = (time.monotonic() - start) * 1000
+                self._loaded = True
+                logger.info(f"Embedding model loaded in {elapsed:.0f}ms")
+                return True
+
+            except Exception as e:
+                logger.exception(f"Failed to load embedding model: {e}")
+                return False
 
     async def unload(self) -> None:
-        """Unload model from memory."""
-        self._model = None
-        self._loaded = False
+        """Unload the model."""
+        async with self._lock:
+            if self._model is not None:
+                del self._model
+                self._model = None
+                self._loaded = False
+                logger.info("Embedding model unloaded")
 
-    def embed(self, texts: List[str]) -> np.ndarray:
+    async def embed(self, texts: list[str]) -> EmbeddingResult:
         """
-        Generate embeddings for a list of texts.
+        Generate embeddings for texts.
 
         Args:
-            texts: List of text strings to embed
+            texts: List of texts to embed
 
         Returns:
-            numpy array of shape (n_texts, embedding_dim)
+            EmbeddingResult with embeddings
         """
-        if not self._model:
-            # Return zero vectors as fallback
-            return np.zeros((len(texts), 384))
+        if not self._loaded:
+            raise RuntimeError("Embedding model not loaded")
 
-        embeddings = self._model.encode(
-            texts,
-            normalize_embeddings=True,
-            show_progress_bar=False,
-            convert_to_numpy=True,
+        if not texts:
+            return EmbeddingResult(
+                embeddings=[],
+                texts=[],
+                model=self._model_name,
+                generation_ms=0.0,
+            )
+
+        start = time.monotonic()
+
+        # Generate embeddings in batches
+        all_embeddings = []
+        for i in range(0, len(texts), self._batch_size):
+            batch = texts[i : i + self._batch_size]
+            batch_embeddings = await asyncio.to_thread(
+                self._model.encode,
+                batch,
+                convert_to_numpy=True,
+                normalize_embeddings=True,
+            )
+            all_embeddings.extend(batch_embeddings.tolist())
+
+        generation_ms = (time.monotonic() - start) * 1000
+
+        # Update stats
+        self._total_embeddings += 1
+        self._total_texts += len(texts)
+        self._total_generation_ms += generation_ms
+
+        logger.debug(f"Embedded {len(texts)} texts in {generation_ms:.0f}ms")
+
+        return EmbeddingResult(
+            embeddings=all_embeddings,
+            texts=texts,
+            model=self._model_name,
+            generation_ms=generation_ms,
         )
-        return embeddings
 
-    def embed_single(self, text: str) -> np.ndarray:
-        """
-        Generate embedding for a single text.
-
-        Args:
-            text: Text string to embed
-
-        Returns:
-            numpy array of shape (embedding_dim,)
-        """
-        return self.embed([text])[0]
-
-    def similarity(self, embedding1: np.ndarray, embedding2: np.ndarray) -> float:
-        """
-        Compute cosine similarity between two embeddings.
-
-        Args:
-            embedding1: First embedding vector
-            embedding2: Second embedding vector
-
-        Returns:
-            Similarity score between -1 and 1
-        """
-        return float(np.dot(embedding1, embedding2))
+    async def embed_single(self, text: str) -> list[float]:
+        """Embed a single text."""
+        result = await self.embed([text])
+        return result.embeddings[0] if result.embeddings else []
 
     @property
-    def embedding_dim(self) -> int:
-        """Get embedding dimension."""
-        return 384  # MiniLM output dimension
+    def dimension(self) -> int:
+        """Embedding dimension."""
+        if self._model is not None:
+            return self._model.get_sentence_embedding_dimension()
+        return 384  # Default for MiniLM
 
     @property
     def is_loaded(self) -> bool:
-        """Check if model is loaded."""
         return self._loaded
 
+    @property
+    def stats(self) -> dict:
+        """Engine statistics."""
+        return {
+            "loaded": self._loaded,
+            "model": self._model_name,
+            "device": self._device,
+            "dimension": self.dimension if self._loaded else None,
+            "total_embeddings": self._total_embeddings,
+            "total_texts": self._total_texts,
+            "total_generation_ms": self._total_generation_ms,
+        }
 
-# Global engine instance
-embedding_engine = EmbeddingEngine()
+
+# Singleton
+_embedding_instance: Optional[EmbeddingEngine] = None
+
+
+def get_embedding_engine() -> EmbeddingEngine:
+    """Get or create singleton EmbeddingEngine."""
+    global _embedding_instance
+    if _embedding_instance is None:
+        from app.config import get_settings
+
+        settings = get_settings()
+        _embedding_instance = EmbeddingEngine(
+            model_name=settings.models.embedding_model,
+            device=settings.models.embedding_device,
+            models_dir=settings.models.models_dir,
+            batch_size=settings.models.embedding_batch_size,
+        )
+    return _embedding_instance

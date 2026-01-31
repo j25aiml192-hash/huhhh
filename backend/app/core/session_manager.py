@@ -1,196 +1,337 @@
 """
-Session Manager
+Session State Machine
 
-Manages conversation sessions with full transcript history.
-Handles creation, retrieval, persistence, and cleanup of sessions.
+Deterministic session lifecycle with explicit state transitions.
+Each session is isolated and self-contained.
 """
 
+import asyncio
 import json
-import uuid
-from dataclasses import asdict, dataclass, field
-from datetime import datetime
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import Enum, auto
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Optional
+from uuid import uuid4
 
-from app.config import settings
+logger = logging.getLogger(__name__)
+
+
+class SessionState(Enum):
+    """Explicit session states."""
+
+    CREATED = auto()  # Session created, not yet active
+    ACTIVE = auto()  # Actively receiving audio
+    PAUSED = auto()  # Temporarily paused
+    ENDING = auto()  # Cleanup in progress
+    ENDED = auto()  # Fully closed, ready for memory extraction
+    ERROR = auto()  # Error state
 
 
 @dataclass
 class TranscriptEntry:
-    """Single entry in conversation transcript."""
+    """A single transcript entry."""
 
     text: str
     timestamp: datetime
     speaker: str = "other"  # "user" or "other"
     confidence: float = 1.0
+    is_partial: bool = False
 
     def to_dict(self) -> dict:
-        """Convert to dictionary for JSON serialization."""
         return {
             "text": self.text,
             "timestamp": self.timestamp.isoformat(),
             "speaker": self.speaker,
             "confidence": self.confidence,
+            "is_partial": self.is_partial,
         }
-
-    @classmethod
-    def from_dict(cls, data: dict) -> "TranscriptEntry":
-        """Create from dictionary."""
-        return cls(
-            text=data["text"],
-            timestamp=datetime.fromisoformat(data["timestamp"]),
-            speaker=data.get("speaker", "other"),
-            confidence=data.get("confidence", 1.0),
-        )
 
 
 @dataclass
 class Session:
-    """Conversation session with full transcript."""
+    """Session data container."""
 
     id: str
-    created_at: datetime
-    updated_at: datetime
-    transcript: List[TranscriptEntry] = field(default_factory=list)
-    context_summary: str = ""
-    is_active: bool = True
+    state: SessionState = SessionState.CREATED
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     title: Optional[str] = None
+    transcript: list[TranscriptEntry] = field(default_factory=list)
+    context_summary: str = ""
+    metadata: dict = field(default_factory=dict)
 
-    def add_entry(self, text: str, speaker: str = "other", confidence: float = 1.0) -> None:
-        """Add a new transcript entry."""
-        entry = TranscriptEntry(
-            text=text,
-            timestamp=datetime.now(),
-            speaker=speaker,
-            confidence=confidence,
-        )
+    def add_transcript(self, entry: TranscriptEntry) -> None:
+        """Add a transcript entry."""
         self.transcript.append(entry)
-        self.updated_at = datetime.now()
+        self.updated_at = datetime.now(timezone.utc)
 
-    def get_recent_context(self, max_entries: int = 20) -> str:
+    def get_recent_context(self, max_entries: int = 10) -> str:
         """Get recent transcript as context string."""
         recent = self.transcript[-max_entries:]
-        return "\n".join(f"{e.speaker}: {e.text}" for e in recent)
+        lines = []
+        for entry in recent:
+            if not entry.is_partial:
+                prefix = "User:" if entry.speaker == "user" else "Other:"
+                lines.append(f"{prefix} {entry.text}")
+        return "\n".join(lines)
 
-    def get_context_hint(self) -> str:
-        """Get a short context hint for Whisper transcription."""
-        if not self.transcript:
-            return ""
-        # Use last few entries as context
-        recent = self.transcript[-3:]
-        return " ".join(e.text for e in recent)[:200]
-
-    def to_dict(self) -> dict:
-        """Convert to dictionary for JSON serialization."""
+    def to_summary_dict(self) -> dict:
+        """Summary for list endpoints."""
         return {
             "id": self.id,
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
-            "transcript": [e.to_dict() for e in self.transcript],
-            "context_summary": self.context_summary,
-            "is_active": self.is_active,
             "title": self.title,
+            "entry_count": len(self.transcript),
+            "state": self.state.name,
+            "is_active": self.state in (SessionState.ACTIVE, SessionState.PAUSED),
         }
 
-    @classmethod
-    def from_dict(cls, data: dict) -> "Session":
-        """Create from dictionary."""
-        return cls(
-            id=data["id"],
-            created_at=datetime.fromisoformat(data["created_at"]),
-            updated_at=datetime.fromisoformat(data["updated_at"]),
-            transcript=[TranscriptEntry.from_dict(e) for e in data.get("transcript", [])],
-            context_summary=data.get("context_summary", ""),
-            is_active=data.get("is_active", True),
-            title=data.get("title"),
-        )
+    def to_detail_dict(self) -> dict:
+        """Full details for single session endpoint."""
+        return {
+            **self.to_summary_dict(),
+            "transcript": [e.to_dict() for e in self.transcript if not e.is_partial],
+            "context_summary": self.context_summary,
+            "metadata": self.metadata,
+        }
 
 
 class SessionManager:
-    """Manages conversation sessions."""
+    """
+    Manages session lifecycle with state machine semantics.
 
-    def __init__(self, session_dir: Optional[Path] = None) -> None:
-        self._session_dir = session_dir or settings.data_path / "sessions"
-        self._session_dir.mkdir(parents=True, exist_ok=True)
-        self._sessions: Dict[str, Session] = {}
+    State transitions:
+    CREATED -> ACTIVE (on first audio)
+    ACTIVE -> PAUSED (on pause)
+    PAUSED -> ACTIVE (on resume)
+    ACTIVE/PAUSED -> ENDING (on end request)
+    ENDING -> ENDED (after cleanup)
+    * -> ERROR (on error)
+    """
 
-    def create(self) -> Session:
+    def __init__(self, sessions_dir: Path, max_entries: int = 1000):
+        self._sessions_dir = sessions_dir
+        self._max_entries = max_entries
+        self._sessions: dict[str, Session] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+
+        self._sessions_dir.mkdir(parents=True, exist_ok=True)
+        logger.info(f"SessionManager initialized: dir={sessions_dir}")
+
+    async def create_session(self, title: Optional[str] = None) -> Session:
         """Create a new session."""
-        session_id = str(uuid.uuid4())
-        now = datetime.now()
-        session = Session(
-            id=session_id,
-            created_at=now,
-            updated_at=now,
-        )
+        session_id = str(uuid4())
+        session = Session(id=session_id, title=title)
         self._sessions[session_id] = session
+        self._locks[session_id] = asyncio.Lock()
+
+        logger.info(f"Session created: id={session_id}")
         return session
 
-    def get(self, session_id: str) -> Optional[Session]:
-        """Get session by ID, loading from disk if necessary."""
+    async def get_session(self, session_id: str) -> Optional[Session]:
+        """Get a session by ID, loading from disk if needed."""
         if session_id in self._sessions:
             return self._sessions[session_id]
 
         # Try loading from disk
-        session_path = self._session_dir / f"{session_id}.json"
+        session_path = self._sessions_dir / f"{session_id}.json"
         if session_path.exists():
-            with open(session_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                session = Session.from_dict(data)
+            session = await self._load_session(session_path)
+            if session:
                 self._sessions[session_id] = session
+                self._locks[session_id] = asyncio.Lock()
                 return session
 
         return None
 
-    def get_or_create(self, session_id: Optional[str] = None) -> Session:
-        """Get existing session or create new one."""
-        if session_id:
-            session = self.get(session_id)
-            if session:
+    async def activate_session(self, session_id: str) -> bool:
+        """Transition session to ACTIVE state."""
+        session = await self.get_session(session_id)
+        if not session:
+            return False
+
+        async with self._locks[session_id]:
+            if session.state in (SessionState.CREATED, SessionState.PAUSED):
+                session.state = SessionState.ACTIVE
+                session.updated_at = datetime.now(timezone.utc)
+                logger.info(f"Session activated: id={session_id}")
+                return True
+            return False
+
+    async def pause_session(self, session_id: str) -> bool:
+        """Pause an active session."""
+        session = await self.get_session(session_id)
+        if not session:
+            return False
+
+        async with self._locks[session_id]:
+            if session.state == SessionState.ACTIVE:
+                session.state = SessionState.PAUSED
+                session.updated_at = datetime.now(timezone.utc)
+                await self._save_session(session)
+                logger.info(f"Session paused: id={session_id}")
+                return True
+            return False
+
+    async def add_transcript_entry(
+        self,
+        session_id: str,
+        text: str,
+        speaker: str = "other",
+        confidence: float = 1.0,
+        is_partial: bool = False,
+    ) -> Optional[TranscriptEntry]:
+        """Add a transcript entry to a session."""
+        session = await self.get_session(session_id)
+        if not session:
+            return None
+
+        async with self._locks[session_id]:
+            # Auto-activate on first entry
+            if session.state == SessionState.CREATED:
+                session.state = SessionState.ACTIVE
+
+            if session.state not in (SessionState.ACTIVE, SessionState.PAUSED):
+                return None
+
+            # Remove previous partial if this is a final
+            if not is_partial and session.transcript:
+                while session.transcript and session.transcript[-1].is_partial:
+                    session.transcript.pop()
+
+            entry = TranscriptEntry(
+                text=text,
+                timestamp=datetime.now(timezone.utc),
+                speaker=speaker,
+                confidence=confidence,
+                is_partial=is_partial,
+            )
+
+            # Enforce limit
+            if len(session.transcript) >= self._max_entries:
+                session.transcript.pop(0)
+
+            session.add_transcript(entry)
+            return entry
+
+    async def end_session(self, session_id: str) -> Optional[Session]:
+        """End a session and prepare for memory extraction."""
+        session = await self.get_session(session_id)
+        if not session:
+            return None
+
+        async with self._locks[session_id]:
+            if session.state == SessionState.ENDED:
                 return session
-        return self.create()
 
-    def save(self, session: Session) -> None:
-        """Persist session to disk."""
-        session_path = self._session_dir / f"{session.id}.json"
-        with open(session_path, "w", encoding="utf-8") as f:
-            json.dump(session.to_dict(), f, indent=2)
+            session.state = SessionState.ENDING
+            session.updated_at = datetime.now(timezone.utc)
 
-    def mark_inactive(self, session_id: str) -> None:
-        """Mark session as inactive and save."""
-        session = self.get(session_id)
-        if session:
-            session.is_active = False
-            session.updated_at = datetime.now()
-            self.save(session)
+            # Save to disk
+            await self._save_session(session)
 
-    def delete(self, session_id: str) -> bool:
-        """Delete session from memory and disk."""
-        # Remove from memory
+            session.state = SessionState.ENDED
+            logger.info(f"Session ended: id={session_id}, entries={len(session.transcript)}")
+            return session
+
+    async def delete_session(self, session_id: str) -> bool:
+        """Delete a session and its persisted data."""
         if session_id in self._sessions:
             del self._sessions[session_id]
+        if session_id in self._locks:
+            del self._locks[session_id]
 
-        # Remove from disk
-        session_path = self._session_dir / f"{session_id}.json"
+        session_path = self._sessions_dir / f"{session_id}.json"
         if session_path.exists():
             session_path.unlink()
+            logger.info(f"Session deleted: id={session_id}")
             return True
         return False
 
-    def list_sessions(self, limit: int = 50) -> List[Session]:
+    async def list_sessions(self, limit: int = 50) -> list[dict]:
         """List recent sessions."""
         sessions = []
-        for session_file in sorted(
-            self._session_dir.glob("*.json"),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )[:limit]:
-            session_id = session_file.stem
-            session = self.get(session_id)
-            if session:
-                sessions.append(session)
-        return sessions
+
+        # In-memory sessions
+        for session in self._sessions.values():
+            sessions.append(session.to_summary_dict())
+
+        # Persisted sessions
+        for path in self._sessions_dir.glob("*.json"):
+            session_id = path.stem
+            if session_id not in self._sessions:
+                session = await self._load_session(path)
+                if session:
+                    sessions.append(session.to_summary_dict())
+
+        # Sort by updated_at descending
+        sessions.sort(key=lambda s: s["updated_at"], reverse=True)
+        return sessions[:limit]
+
+    async def _save_session(self, session: Session) -> None:
+        """Persist session to disk."""
+        session_path = self._sessions_dir / f"{session.id}.json"
+        data = {
+            "id": session.id,
+            "state": session.state.name,
+            "created_at": session.created_at.isoformat(),
+            "updated_at": session.updated_at.isoformat(),
+            "title": session.title,
+            "transcript": [e.to_dict() for e in session.transcript],
+            "context_summary": session.context_summary,
+            "metadata": session.metadata,
+        }
+
+        await asyncio.to_thread(
+            lambda: session_path.write_text(json.dumps(data, indent=2))
+        )
+
+    async def _load_session(self, path: Path) -> Optional[Session]:
+        """Load session from disk."""
+        try:
+            data = json.loads(await asyncio.to_thread(path.read_text))
+            session = Session(
+                id=data["id"],
+                state=SessionState[data.get("state", "ENDED")],
+                created_at=datetime.fromisoformat(data["created_at"]),
+                updated_at=datetime.fromisoformat(data["updated_at"]),
+                title=data.get("title"),
+                context_summary=data.get("context_summary", ""),
+                metadata=data.get("metadata", {}),
+            )
+
+            for entry_data in data.get("transcript", []):
+                entry = TranscriptEntry(
+                    text=entry_data["text"],
+                    timestamp=datetime.fromisoformat(entry_data["timestamp"]),
+                    speaker=entry_data.get("speaker", "other"),
+                    confidence=entry_data.get("confidence", 1.0),
+                    is_partial=entry_data.get("is_partial", False),
+                )
+                session.transcript.append(entry)
+
+            return session
+        except Exception as e:
+            logger.error(f"Failed to load session from {path}: {e}")
+            return None
 
 
-# Global session manager instance
-session_manager = SessionManager()
+# Singleton
+_manager_instance: Optional[SessionManager] = None
+
+
+def get_session_manager() -> SessionManager:
+    """Get or create singleton SessionManager."""
+    global _manager_instance
+    if _manager_instance is None:
+        from .config import get_settings
+
+        settings = get_settings()
+        _manager_instance = SessionManager(
+            sessions_dir=settings.session.sessions_dir,
+            max_entries=settings.session.max_transcript_entries,
+        )
+    return _manager_instance

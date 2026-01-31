@@ -4,26 +4,30 @@ Session Management Endpoints
 CRUD operations for conversation sessions.
 """
 
-from typing import List, Optional
-
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from typing import Optional
 
-from app.core.session_manager import Session, session_manager
-from app.memory.memory_indexer import memory_indexer
-from app.memory.vector_store import vector_store
+from app.core.session_manager import get_session_manager, SessionState
 
 router = APIRouter()
 
 
+class SessionCreate(BaseModel):
+    """Session creation request."""
+
+    title: Optional[str] = Field(default=None, max_length=200)
+
+
 class SessionSummary(BaseModel):
-    """Brief session info for listing."""
+    """Session summary for list endpoints."""
 
     id: str
     created_at: str
     updated_at: str
-    title: Optional[str] = None
+    title: Optional[str]
     entry_count: int
+    state: str
     is_active: bool
 
 
@@ -33,108 +37,111 @@ class SessionDetail(BaseModel):
     id: str
     created_at: str
     updated_at: str
-    title: Optional[str] = None
-    transcript: List[dict]
-    context_summary: str
+    title: Optional[str]
+    entry_count: int
+    state: str
     is_active: bool
+    transcript: list[dict]
+    context_summary: str
 
 
 @router.post("/", response_model=SessionSummary)
-async def create_session():
-    """Create a new conversation session."""
-    session = session_manager.create()
-    return SessionSummary(
-        id=session.id,
-        created_at=session.created_at.isoformat(),
-        updated_at=session.updated_at.isoformat(),
-        title=session.title,
-        entry_count=len(session.transcript),
-        is_active=session.is_active,
-    )
+async def create_session(request: SessionCreate):
+    """Create a new session."""
+    session_manager = get_session_manager()
+    session = await session_manager.create_session(title=request.title)
+    return session.to_summary_dict()
 
 
-@router.get("/", response_model=List[SessionSummary])
+@router.get("/", response_model=list[SessionSummary])
 async def list_sessions(limit: int = 50):
     """List recent sessions."""
-    sessions = session_manager.list_sessions(limit=limit)
-    return [
-        SessionSummary(
-            id=s.id,
-            created_at=s.created_at.isoformat(),
-            updated_at=s.updated_at.isoformat(),
-            title=s.title,
-            entry_count=len(s.transcript),
-            is_active=s.is_active,
-        )
-        for s in sessions
-    ]
+    session_manager = get_session_manager()
+    sessions = await session_manager.list_sessions(limit=limit)
+    return sessions
 
 
 @router.get("/{session_id}", response_model=SessionDetail)
 async def get_session(session_id: str):
-    """Get full session details."""
-    session = session_manager.get(session_id)
+    """Get session details with transcript."""
+    session_manager = get_session_manager()
+    session = await session_manager.get_session(session_id)
+
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    return SessionDetail(
-        id=session.id,
-        created_at=session.created_at.isoformat(),
-        updated_at=session.updated_at.isoformat(),
-        title=session.title,
-        transcript=[e.to_dict() for e in session.transcript],
-        context_summary=session.context_summary,
-        is_active=session.is_active,
-    )
+    return session.to_detail_dict()
 
 
 @router.post("/{session_id}/end")
-async def end_session(session_id: str, index_memories: bool = True):
+async def end_session(session_id: str):
     """
-    End a session and optionally index into memory.
+    End a session.
 
-    Args:
-        session_id: Session to end
-        index_memories: Whether to index transcript into memory store
+    This will:
+    1. Finalize transcript
+    2. Persist to disk
+    3. Mark for memory indexing
     """
-    session = session_manager.get(session_id)
+    session_manager = get_session_manager()
+    session = await session_manager.end_session(session_id)
+
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    # Index into memory
-    indexed_count = 0
-    if index_memories and session.transcript:
-        indexed_count = memory_indexer.index_session(session)
+    # Trigger memory indexing (async, don't wait)
+    from app.memory.memory_indexer import index_session_async
 
-    # Mark as inactive and save
-    session_manager.mark_inactive(session_id)
+    await index_session_async(session)
 
     return {
         "status": "ended",
-        "session_id": session_id,
-        "memories_indexed": indexed_count,
+        "session_id": session.id,
+        "entry_count": len(session.transcript),
     }
 
 
 @router.delete("/{session_id}")
 async def delete_session(session_id: str):
     """
-    Permanently delete a session and its memories.
+    Delete a session and its data.
 
-    This action cannot be undone.
+    This is permanent and cannot be undone.
     """
-    session = session_manager.get(session_id)
-    if not session:
+    session_manager = get_session_manager()
+    deleted = await session_manager.delete_session(session_id)
+
+    if not deleted:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    # Delete associated memories
-    memories_deleted = vector_store.delete_by_session(session_id)
+    # Also delete from memory store
+    from app.memory.vector_store import get_vector_store
 
-    # Delete session
-    session_manager.delete(session_id)
+    vector_store = get_vector_store()
+    await vector_store.delete_by_session(session_id)
 
-    return {
-        "status": "deleted",
-        "session_id": session_id,
-        "memories_deleted": memories_deleted,
-    }
+    return {"status": "deleted", "session_id": session_id}
+
+
+@router.post("/{session_id}/pause")
+async def pause_session(session_id: str):
+    """Pause an active session."""
+    session_manager = get_session_manager()
+    paused = await session_manager.pause_session(session_id)
+
+    if not paused:
+        raise HTTPException(status_code=400, detail="Cannot pause session")
+
+    return {"status": "paused", "session_id": session_id}
+
+
+@router.post("/{session_id}/resume")
+async def resume_session(session_id: str):
+    """Resume a paused session."""
+    session_manager = get_session_manager()
+    resumed = await session_manager.activate_session(session_id)
+
+    if not resumed:
+        raise HTTPException(status_code=400, detail="Cannot resume session")
+
+    return {"status": "active", "session_id": session_id}

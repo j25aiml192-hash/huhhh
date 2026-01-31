@@ -1,168 +1,288 @@
 """
-LLM Engine - Response Suggestions
+LLM Engine for Response Suggestions
 
-Local LLaMA inference for generating contextual response suggestions.
-Uses llama-cpp-python with GGUF quantized models.
+Uses llama-cpp-python for efficient local inference.
+Optimized for RTX 4060 with controlled memory usage.
 """
 
-from typing import List, Optional
+import asyncio
+import logging
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional
 
-from app.config import settings
+logger = logging.getLogger(__name__)
 
 
-# Prompt template for generating suggestions
-SUGGESTION_PROMPT = """You are an assistant helping a deaf or hard-of-hearing person participate in a conversation. Based on the conversation context, suggest 3 brief, natural responses they could say.
+# Fallback suggestions when LLM is unavailable
+FALLBACK_SUGGESTIONS = [
+    "Could you repeat that?",
+    "I understand.",
+    "Tell me more about that.",
+    "That's interesting.",
+    "I need a moment to think about that.",
+]
 
-Conversation context:
-{context}
 
-The other person just said: "{last_utterance}"
+@dataclass
+class SuggestionResult:
+    """Result from LLM suggestion generation."""
 
-Provide exactly 3 short, natural response options. Each should be a complete sentence or phrase the user could say. Be conversational, not formal.
+    suggestions: list[str]
+    model_used: bool
+    generation_ms: float
+    tokens_generated: int
 
-Suggestions:
-1."""
+    def to_dict(self) -> dict:
+        return {
+            "suggestions": self.suggestions,
+            "model_used": self.model_used,
+            "generation_ms": self.generation_ms,
+            "tokens_generated": self.tokens_generated,
+        }
 
 
 class LLMEngine:
     """
-    LLaMA-based LLM for response suggestions.
+    LLM engine for generating contextual response suggestions.
 
-    Uses llama-cpp-python for efficient local inference with GGUF models.
+    Uses llama-cpp-python with GPU offloading.
+    Falls back to rule-based suggestions if model unavailable.
     """
 
-    def __init__(self) -> None:
-        self._model = None
+    def __init__(
+        self,
+        model_path: str | Path,
+        n_ctx: int = 2048,
+        n_gpu_layers: int = 35,
+        n_batch: int = 256,
+        max_tokens: int = 128,
+    ):
+        self._model_path = Path(model_path)
+        self._n_ctx = n_ctx
+        self._n_gpu_layers = n_gpu_layers
+        self._n_batch = n_batch
+        self._max_tokens = max_tokens
+
+        self._model: Any = None
         self._loaded = False
+        self._lock = asyncio.Lock()
 
-    async def load(self) -> None:
-        """Load LLM into GPU memory."""
-        if self._loaded:
-            return
+        # Stats
+        self._total_generations = 0
+        self._total_tokens = 0
+        self._total_generation_ms = 0.0
 
-        try:
-            from llama_cpp import Llama
+    async def load(self) -> bool:
+        """Load the LLM model."""
+        async with self._lock:
+            if self._loaded:
+                return True
 
-            model_path = settings.llm_model_path
-            if not model_path.exists():
-                self._model = None
+            if not self._model_path.exists():
+                logger.warning(f"LLM model not found: {self._model_path}")
+                return False
+
+            try:
+                logger.info(f"Loading LLM: {self._model_path.name}")
+                start = time.monotonic()
+
+                from llama_cpp import Llama
+
+                self._model = await asyncio.to_thread(
+                    Llama,
+                    model_path=str(self._model_path),
+                    n_ctx=self._n_ctx,
+                    n_gpu_layers=self._n_gpu_layers,
+                    n_batch=self._n_batch,
+                    verbose=False,
+                )
+
+                elapsed = (time.monotonic() - start) * 1000
                 self._loaded = True
-                return
+                logger.info(f"LLM loaded in {elapsed:.0f}ms")
+                return True
 
-            self._model = Llama(
-                model_path=str(model_path),
-                n_gpu_layers=settings.LLM_GPU_LAYERS,
-                n_ctx=settings.LLM_CONTEXT_SIZE,
-                n_batch=settings.LLM_BATCH_SIZE,
-                verbose=False,
-            )
-            self._loaded = True
-        except ImportError:
-            self._model = None
-            self._loaded = True
+            except Exception as e:
+                logger.exception(f"Failed to load LLM: {e}")
+                return False
 
     async def unload(self) -> None:
-        """Unload model from memory."""
-        self._model = None
-        self._loaded = False
+        """Unload model to free VRAM."""
+        async with self._lock:
+            if self._model is not None:
+                del self._model
+                self._model = None
+                self._loaded = False
 
-    def generate_suggestions(
+                try:
+                    import torch
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                except ImportError:
+                    pass
+
+                logger.info("LLM model unloaded")
+
+    async def generate_suggestions(
         self,
-        context: str,
         last_utterance: str,
+        context: str = "",
         n_suggestions: int = 3,
-    ) -> List[str]:
+    ) -> SuggestionResult:
         """
-        Generate response suggestions based on conversation context.
+        Generate response suggestions.
 
         Args:
-            context: Recent conversation transcript
             last_utterance: What the other person just said
+            context: Recent conversation context
             n_suggestions: Number of suggestions to generate
 
         Returns:
-            List of suggested responses
+            SuggestionResult with suggestions
         """
-        if not self._model:
-            return self._fallback_suggestions(last_utterance)
-
-        # Build prompt
-        prompt = SUGGESTION_PROMPT.format(
-            context=context[-2000:],  # Limit context length
-            last_utterance=last_utterance,
-        )
-
-        # Generate
-        try:
-            response = self._model(
-                prompt,
-                max_tokens=settings.LLM_MAX_TOKENS,
-                temperature=settings.LLM_TEMPERATURE,
-                stop=["\n\n", "---", "4."],
+        if not self._loaded:
+            return SuggestionResult(
+                suggestions=FALLBACK_SUGGESTIONS[:n_suggestions],
+                model_used=False,
+                generation_ms=0.0,
+                tokens_generated=0,
             )
 
-            text = response["choices"][0]["text"]
-            return self._parse_suggestions(text, n_suggestions)
-        except Exception:
-            return self._fallback_suggestions(last_utterance)
+        # Build prompt
+        prompt = self._build_prompt(last_utterance, context, n_suggestions)
 
-    def _parse_suggestions(self, text: str, n: int) -> List[str]:
-        """Parse numbered suggestions from LLM output."""
+        start = time.monotonic()
+
+        try:
+            # Generate
+            output = await asyncio.to_thread(
+                self._model,
+                prompt,
+                max_tokens=self._max_tokens,
+                temperature=0.7,
+                top_p=0.9,
+                stop=["\n\n", "---", "###"],
+            )
+
+            generation_ms = (time.monotonic() - start) * 1000
+            raw_text = output["choices"][0]["text"]
+            tokens = output["usage"]["completion_tokens"]
+
+            # Parse suggestions
+            suggestions = self._parse_suggestions(raw_text, n_suggestions)
+
+            # Update stats
+            self._total_generations += 1
+            self._total_tokens += tokens
+            self._total_generation_ms += generation_ms
+
+            logger.debug(
+                f"Generated {len(suggestions)} suggestions in {generation_ms:.0f}ms"
+            )
+
+            return SuggestionResult(
+                suggestions=suggestions,
+                model_used=True,
+                generation_ms=generation_ms,
+                tokens_generated=tokens,
+            )
+
+        except Exception as e:
+            logger.error(f"LLM generation failed: {e}")
+            return SuggestionResult(
+                suggestions=FALLBACK_SUGGESTIONS[:n_suggestions],
+                model_used=False,
+                generation_ms=0.0,
+                tokens_generated=0,
+            )
+
+    def _build_prompt(
+        self, last_utterance: str, context: str, n_suggestions: int
+    ) -> str:
+        """Build the LLM prompt."""
+        system = (
+            "You are helping a deaf user respond in conversation. "
+            "Generate short, natural responses they could say."
+        )
+
+        user_content = f'They said: "{last_utterance}"'
+        if context:
+            user_content = f"Context:\n{context}\n\n{user_content}"
+
+        user_content += f"\n\nSuggest {n_suggestions} brief responses:"
+
+        # Llama-3 instruction format
+        prompt = f"""<|begin_of_text|><|start_header_id|>system<|end_header_id|>
+{system}<|eot_id|><|start_header_id|>user<|end_header_id|>
+{user_content}<|eot_id|><|start_header_id|>assistant<|end_header_id|>
+"""
+        return prompt
+
+    def _parse_suggestions(self, raw_text: str, n_suggestions: int) -> list[str]:
+        """Parse LLM output into suggestion list."""
         suggestions = []
-        lines = text.strip().split("\n")
+        lines = raw_text.strip().split("\n")
 
         for line in lines:
             line = line.strip()
-            # Remove number prefixes like "1.", "2.", etc.
-            if line and line[0].isdigit() and "." in line[:3]:
-                line = line.split(".", 1)[1].strip()
-            if line:
+            # Remove numbering
+            if line and line[0].isdigit():
+                line = line.lstrip("0123456789.)-] ").strip()
+            # Remove quotes
+            line = line.strip('"\'')
+            # Skip empty or very short
+            if len(line) > 5:
                 suggestions.append(line)
-            if len(suggestions) >= n:
+            if len(suggestions) >= n_suggestions:
                 break
 
-        # Include first suggestion from the prompt continuation
-        if not suggestions and text.strip():
-            suggestions.append(text.strip().split("\n")[0])
+        # Pad with fallbacks if needed
+        while len(suggestions) < n_suggestions:
+            idx = len(suggestions) % len(FALLBACK_SUGGESTIONS)
+            suggestions.append(FALLBACK_SUGGESTIONS[idx])
 
-        return suggestions[:n]
-
-    def _fallback_suggestions(self, last_utterance: str) -> List[str]:
-        """Provide fallback suggestions when LLM unavailable."""
-        # Simple rule-based fallbacks
-        last_lower = last_utterance.lower()
-
-        if "?" in last_utterance:
-            if any(w in last_lower for w in ["how are", "how's it"]):
-                return [
-                    "I'm doing well, thanks for asking!",
-                    "Pretty good! How about you?",
-                    "Can't complain. What about yourself?",
-                ]
-            elif any(w in last_lower for w in ["what do you think", "your opinion"]):
-                return [
-                    "I think that makes sense.",
-                    "I'd need to think about that more.",
-                    "Could you tell me more about it?",
-                ]
-            else:
-                return [
-                    "Could you repeat that?",
-                    "I'm not sure, let me think.",
-                    "That's a good question.",
-                ]
-        else:
-            return [
-                "That's interesting.",
-                "I see what you mean.",
-                "Tell me more about that.",
-            ]
+        return suggestions[:n_suggestions]
 
     @property
     def is_loaded(self) -> bool:
-        """Check if model is loaded."""
         return self._loaded
 
+    @property
+    def stats(self) -> dict:
+        """Engine statistics."""
+        return {
+            "loaded": self._loaded,
+            "model": self._model_path.name if self._loaded else None,
+            "total_generations": self._total_generations,
+            "total_tokens": self._total_tokens,
+            "total_generation_ms": self._total_generation_ms,
+            "avg_tokens_per_gen": (
+                self._total_tokens / self._total_generations
+                if self._total_generations > 0
+                else 0.0
+            ),
+        }
 
-# Global engine instance
-llm_engine = LLMEngine()
+
+# Singleton
+_llm_instance: Optional[LLMEngine] = None
+
+
+def get_llm_engine() -> LLMEngine:
+    """Get or create singleton LLMEngine."""
+    global _llm_instance
+    if _llm_instance is None:
+        from app.config import get_settings
+
+        settings = get_settings()
+        model_path = settings.models.models_dir / settings.models.llm_model
+        _llm_instance = LLMEngine(
+            model_path=model_path,
+            n_ctx=settings.models.llm_n_ctx,
+            n_gpu_layers=settings.models.llm_n_gpu_layers,
+            n_batch=settings.models.llm_n_batch,
+            max_tokens=settings.models.llm_max_tokens,
+        )
+    return _llm_instance

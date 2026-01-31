@@ -1,34 +1,32 @@
 """
-Whisper Engine - Speech-to-Text
+Whisper STT Engine
 
-Real-time speech transcription using faster-whisper with CTranslate2.
-Optimized for RTX 4060 with float16 compute type.
+Production-grade speech-to-text using faster-whisper.
+Optimized for RTX 4060 with streaming support.
 """
 
-import io
-from typing import List, Optional, Tuple
+import asyncio
+import logging
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional
 
 import numpy as np
 
-from app.config import settings
+logger = logging.getLogger(__name__)
 
 
+@dataclass
 class TranscriptionResult:
     """Result from Whisper transcription."""
 
-    def __init__(
-        self,
-        text: str,
-        segments: Optional[List[dict]] = None,
-        language: str = "en",
-        confidence: float = 1.0,
-        is_partial: bool = False,
-    ) -> None:
-        self.text = text
-        self.segments = segments or []
-        self.language = language
-        self.confidence = confidence
-        self.is_partial = is_partial
+    text: str
+    segments: list[dict]
+    language: str
+    confidence: float
+    duration_ms: float
+    is_partial: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -36,137 +34,220 @@ class TranscriptionResult:
             "segments": self.segments,
             "language": self.language,
             "confidence": self.confidence,
+            "duration_ms": self.duration_ms,
             "is_partial": self.is_partial,
         }
 
 
 class WhisperEngine:
     """
-    Whisper-based speech-to-text engine.
+    Whisper speech-to-text engine.
 
-    Uses faster-whisper for optimized inference on NVIDIA GPUs.
+    Uses faster-whisper for GPU acceleration with CTranslate2.
+    Designed for single-threaded access via inference queue.
     """
 
-    def __init__(self) -> None:
-        self._model = None
+    def __init__(
+        self,
+        model_name: str = "medium.en",
+        device: str = "cuda",
+        compute_type: str = "float16",
+        models_dir: Optional[Path] = None,
+        beam_size: int = 1,
+        language: str = "en",
+    ):
+        self._model_name = model_name
+        self._device = device
+        self._compute_type = compute_type
+        self._models_dir = models_dir
+        self._beam_size = beam_size
+        self._language = language
+
+        self._model: Any = None
         self._loaded = False
+        self._lock = asyncio.Lock()
 
-    async def load(self) -> None:
-        """Load Whisper model into GPU memory."""
-        if self._loaded:
-            return
+        # Stats
+        self._total_audio_ms = 0.0
+        self._total_inference_ms = 0.0
+        self._total_transcriptions = 0
 
-        try:
-            from faster_whisper import WhisperModel
+    async def load(self) -> bool:
+        """Load the Whisper model."""
+        async with self._lock:
+            if self._loaded:
+                return True
 
-            model_path = str(settings.whisper_model_path)
-            if not settings.whisper_model_path.exists():
-                # Use model size name for auto-download
-                model_path = settings.WHISPER_MODEL
+            try:
+                logger.info(f"Loading Whisper model: {self._model_name}")
+                start = time.monotonic()
 
-            self._model = WhisperModel(
-                model_path,
-                device=settings.WHISPER_DEVICE,
-                compute_type=settings.WHISPER_COMPUTE_TYPE,
-            )
-            self._loaded = True
-        except ImportError:
-            # Fallback for development without GPU
-            self._model = None
-            self._loaded = True
+                # Import here to avoid slow startup
+                from faster_whisper import WhisperModel
+
+                # Build model path
+                if self._models_dir:
+                    model_path = str(self._models_dir / self._model_name)
+                else:
+                    model_path = self._model_name
+
+                # Load model
+                self._model = await asyncio.to_thread(
+                    WhisperModel,
+                    model_path,
+                    device=self._device,
+                    compute_type=self._compute_type,
+                    download_root=str(self._models_dir) if self._models_dir else None,
+                )
+
+                elapsed = (time.monotonic() - start) * 1000
+                self._loaded = True
+                logger.info(f"Whisper loaded in {elapsed:.0f}ms")
+                return True
+
+            except Exception as e:
+                logger.exception(f"Failed to load Whisper: {e}")
+                return False
 
     async def unload(self) -> None:
-        """Unload model from memory."""
-        self._model = None
-        self._loaded = False
+        """Unload the model to free VRAM."""
+        async with self._lock:
+            if self._model is not None:
+                del self._model
+                self._model = None
+                self._loaded = False
 
-    def transcribe(
+                # Force CUDA cleanup
+                try:
+                    import torch
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                except ImportError:
+                    pass
+
+                logger.info("Whisper model unloaded")
+
+    async def transcribe(
         self,
-        audio_data: bytes,
-        initial_prompt: Optional[str] = None,
+        audio: np.ndarray | bytes,
+        prompt: str = "",
+        is_partial: bool = False,
     ) -> TranscriptionResult:
         """
-        Transcribe audio data.
+        Transcribe audio.
 
         Args:
-            audio_data: Raw audio bytes (16kHz, mono, int16)
-            initial_prompt: Context hint for better accuracy
+            audio: Audio data (numpy array or raw bytes)
+            prompt: Optional context prompt
+            is_partial: Whether this is a partial transcription
 
         Returns:
-            TranscriptionResult with text and segments
+            TranscriptionResult with text and metadata
         """
-        if not self._model:
-            return TranscriptionResult(text="[Model not loaded]", confidence=0.0)
+        if not self._loaded:
+            raise RuntimeError("Whisper model not loaded")
 
-        # Convert bytes to numpy array
-        audio_array = self._bytes_to_array(audio_data)
+        # Convert bytes to numpy if needed
+        if isinstance(audio, bytes):
+            audio = np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768.0
 
-        # Transcribe
-        segments, info = self._model.transcribe(
-            audio_array,
-            beam_size=settings.WHISPER_BEAM_SIZE,
-            initial_prompt=initial_prompt,
+        audio_duration_ms = len(audio) / 16.0  # 16kHz = 16 samples/ms
+
+        start = time.monotonic()
+
+        # Run transcription in thread pool
+        segments_list, info = await asyncio.to_thread(
+            self._model.transcribe,
+            audio,
+            beam_size=self._beam_size,
+            language=self._language,
+            initial_prompt=prompt if prompt else None,
             vad_filter=True,
-            vad_parameters=dict(
-                min_silence_duration_ms=500,
-            ),
+            vad_parameters={"min_silence_duration_ms": 500},
         )
 
-        # Collect segments
-        segment_list = []
+        # Convert generator to list
+        segments = []
         full_text_parts = []
-        avg_logprob = 0.0
+        total_confidence = 0.0
         segment_count = 0
 
-        for segment in segments:
-            segment_list.append({
+        for segment in segments_list:
+            segments.append({
                 "start": segment.start,
                 "end": segment.end,
-                "text": segment.text,
+                "text": segment.text.strip(),
             })
-            full_text_parts.append(segment.text)
-            avg_logprob += segment.avg_logprob
-            segment_count += 1
+            full_text_parts.append(segment.text.strip())
 
-        # Calculate confidence from log probability
-        if segment_count > 0:
-            avg_logprob /= segment_count
-            confidence = min(1.0, max(0.0, (avg_logprob + 1.0) / 1.0))
-        else:
-            confidence = 0.0
+            # Approximate confidence from avg_logprob
+            if hasattr(segment, "avg_logprob"):
+                total_confidence += np.exp(segment.avg_logprob)
+                segment_count += 1
 
-        return TranscriptionResult(
-            text=" ".join(full_text_parts).strip(),
-            segments=segment_list,
-            language=info.language if info else "en",
-            confidence=confidence,
+        full_text = " ".join(full_text_parts)
+        avg_confidence = total_confidence / segment_count if segment_count > 0 else 0.8
+
+        inference_ms = (time.monotonic() - start) * 1000
+
+        # Update stats
+        self._total_audio_ms += audio_duration_ms
+        self._total_inference_ms += inference_ms
+        self._total_transcriptions += 1
+
+        logger.debug(
+            f"Transcribed: {len(full_text)} chars in {inference_ms:.0f}ms "
+            f"(audio: {audio_duration_ms:.0f}ms, RTF: {inference_ms/audio_duration_ms:.2f})"
         )
 
-    def transcribe_stream(
-        self,
-        audio_chunk: bytes,
-        context_hint: Optional[str] = None,
-    ) -> TranscriptionResult:
-        """
-        Transcribe a streaming audio chunk.
-
-        Optimized for real-time processing with smaller chunks.
-        """
-        return self.transcribe(audio_chunk, initial_prompt=context_hint)
-
-    def _bytes_to_array(self, audio_data: bytes) -> np.ndarray:
-        """Convert raw audio bytes to numpy array."""
-        # Assume 16-bit signed int, 16kHz mono
-        audio_array = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32)
-        # Normalize to [-1, 1]
-        audio_array /= 32768.0
-        return audio_array
+        return TranscriptionResult(
+            text=full_text,
+            segments=segments,
+            language=info.language if hasattr(info, "language") else self._language,
+            confidence=avg_confidence,
+            duration_ms=inference_ms,
+            is_partial=is_partial,
+        )
 
     @property
     def is_loaded(self) -> bool:
-        """Check if model is loaded."""
         return self._loaded
 
+    @property
+    def stats(self) -> dict:
+        """Engine statistics."""
+        return {
+            "loaded": self._loaded,
+            "model": self._model_name,
+            "device": self._device,
+            "total_transcriptions": self._total_transcriptions,
+            "total_audio_ms": self._total_audio_ms,
+            "total_inference_ms": self._total_inference_ms,
+            "rtf": (
+                self._total_inference_ms / self._total_audio_ms
+                if self._total_audio_ms > 0
+                else 0.0
+            ),
+        }
 
-# Global engine instance
-whisper_engine = WhisperEngine()
+
+# Singleton
+_whisper_instance: Optional[WhisperEngine] = None
+
+
+def get_whisper_engine() -> WhisperEngine:
+    """Get or create singleton WhisperEngine."""
+    global _whisper_instance
+    if _whisper_instance is None:
+        from app.config import get_settings
+
+        settings = get_settings()
+        _whisper_instance = WhisperEngine(
+            model_name=settings.models.whisper_model,
+            device=settings.models.whisper_device,
+            compute_type=settings.models.whisper_compute_type,
+            models_dir=settings.models.models_dir,
+            beam_size=settings.models.whisper_beam_size,
+            language=settings.models.whisper_language,
+        )
+    return _whisper_instance
