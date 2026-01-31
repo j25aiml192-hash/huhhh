@@ -1,109 +1,162 @@
+/**
+ * Memory Page
+ *
+ * Semantic search over stored memories.
+ */
+
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { api } from '../services/api';
+import { api, type MemoryResult } from '../services/api';
+import { searchMemoriesLocal } from '../lib/db';
+import { useConnectionStore } from '../stores/connectionStore';
+import './MemoryPage.css';
 
-interface Memory {
-    id: string;
-    text: string;
-    session_id: string;
-    timestamp: string;
-    category: string;
-    score: number;
-}
+export function MemoryPage() {
+    const { canUseLiveFeatures } = useConnectionStore();
 
-export default function MemoryPage() {
     const [query, setQuery] = useState('');
-    const [results, setResults] = useState<Memory[]>([]);
-    const [loading, setLoading] = useState(false);
-    const [searched, setSearched] = useState(false);
+    const [results, setResults] = useState<MemoryResult[]>([]);
+    const [isSearching, setIsSearching] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [totalMemories, setTotalMemories] = useState(0);
 
-    const handleSearch = async (e: React.FormEvent) => {
-        e.preventDefault();
+    const handleSearch = async () => {
         if (!query.trim()) return;
 
-        setLoading(true);
+        setIsSearching(true);
+        setError(null);
+
         try {
-            const data = await api.searchMemories(query);
-            setResults(data.results);
-            setSearched(true);
-        } catch (error) {
-            console.error('Failed to search memories:', error);
+            if (canUseLiveFeatures()) {
+                // Search via backend (semantic)
+                const response = await api.searchMemories(query);
+                setResults(response.results);
+                setTotalMemories(response.total_memories);
+            } else {
+                // Fallback to local text search
+                const localResults = await searchMemoriesLocal(query);
+                setResults(
+                    localResults.map((m) => ({
+                        ...m,
+                        score: 1.0, // Local search doesn't have scores
+                    }))
+                );
+            }
+        } catch (e) {
+            console.error('Search failed:', e);
+            setError('Search failed. Try again or check backend connection.');
         } finally {
-            setLoading(false);
+            setIsSearching(false);
         }
     };
 
-    const getCategoryEmoji = (category: string) => {
-        switch (category) {
-            case 'decision': return '✓';
-            case 'name': return '👤';
-            case 'important': return '⭐';
-            default: return '💬';
+    const handleKeyDown = (e: React.KeyboardEvent) => {
+        if (e.key === 'Enter') {
+            handleSearch();
         }
+    };
+
+    const formatDate = (timestamp: string) => {
+        return new Date(timestamp).toLocaleDateString([], {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+        });
+    };
+
+    const getCategoryLabel = (category: string) => {
+        const labels: Record<string, string> = {
+            decision: '🎯 Decision',
+            name: '👤 Name',
+            important: '⭐ Important',
+            general: '📝 General',
+        };
+        return labels[category] || category;
     };
 
     return (
-        <main className="page" role="main" aria-label="Memory Recall">
-            <header className="page-header">
-                <Link to="/" className="btn btn-icon" aria-label="Go back">
-                    ←
-                </Link>
-                <h1 className="page-title">Memory</h1>
-                <div />
+        <div className="memory-page">
+            <header className="memory-header">
+                <h1>Memory Recall</h1>
+                <p className="memory-subtitle">
+                    Search past conversations for decisions, names, and important details.
+                </p>
             </header>
 
-            <form onSubmit={handleSearch} className="mb-4">
-                <label htmlFor="query" className="sr-only">
-                    Search your memories
-                </label>
+            <div className="memory-search">
                 <input
-                    id="query"
-                    type="text"
-                    className="input mb-2"
-                    placeholder="Search for names, decisions, topics..."
+                    type="search"
+                    placeholder="What did we decide about...?"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={handleKeyDown}
+                    aria-label="Search memories"
                 />
                 <button
-                    type="submit"
                     className="btn btn-primary"
-                    style={{ width: '100%' }}
-                    disabled={loading || !query.trim()}
+                    onClick={handleSearch}
+                    disabled={isSearching || !query.trim()}
                 >
-                    {loading ? 'Searching...' : 'Search Memories'}
+                    {isSearching ? '...' : 'Search'}
                 </button>
-            </form>
-
-            {searched && results.length === 0 && (
-                <p className="text-muted text-center">No memories found</p>
-            )}
-
-            <div className="flex flex-col gap-2" style={{ marginBottom: '80px' }}>
-                {results.map((memory) => (
-                    <div key={memory.id} className="card">
-                        <div className="flex gap-2 mb-2">
-                            <span aria-hidden="true">{getCategoryEmoji(memory.category)}</span>
-                            <span
-                                className="text-muted"
-                                style={{ fontSize: 'var(--font-size-xs)', textTransform: 'uppercase' }}
-                            >
-                                {memory.category}
-                            </span>
-                        </div>
-                        <p>{memory.text}</p>
-                        <p className="text-muted" style={{ fontSize: 'var(--font-size-xs)', marginTop: 'var(--space-2)' }}>
-                            Relevance: {Math.round(memory.score * 100)}%
-                        </p>
-                    </div>
-                ))}
             </div>
 
-            <nav className="nav" aria-label="Main navigation">
-                <Link to="/" className="nav-link">🏠 Home</Link>
-                <Link to="/live" className="nav-link">🎙️ Live</Link>
-                <Link to="/history" className="nav-link">📋 History</Link>
-                <Link to="/settings" className="nav-link">⚙️ Settings</Link>
-            </nav>
-        </main>
+            {!canUseLiveFeatures() && (
+                <div className="memory-offline-notice">
+                    <p>Offline mode: Using local text search (limited accuracy)</p>
+                </div>
+            )}
+
+            {error && (
+                <div className="memory-error" role="alert">
+                    {error}
+                </div>
+            )}
+
+            {results.length > 0 && (
+                <div className="memory-results" role="list" aria-label="Search results">
+                    <p className="results-count">{results.length} results found</p>
+
+                    {results.map((result) => (
+                        <article key={result.id} className="memory-card">
+                            <header className="memory-card-header">
+                                <span className="memory-category">
+                                    {getCategoryLabel(result.category)}
+                                </span>
+                                <span className="memory-date">{formatDate(result.timestamp)}</span>
+                            </header>
+                            <p className="memory-text">{result.text}</p>
+                            <footer className="memory-card-footer">
+                                <span className="memory-source">
+                                    From session: {result.session_id.slice(0, 8)}...
+                                </span>
+                                {result.score < 1 && (
+                                    <span className="memory-score">
+                                        {Math.round(result.score * 100)}% match
+                                    </span>
+                                )}
+                            </footer>
+                        </article>
+                    ))}
+                </div>
+            )}
+
+            {query && results.length === 0 && !isSearching && !error && (
+                <div className="memory-empty">
+                    <p>No memories found for "{query}"</p>
+                    <p>Try different keywords or phrases.</p>
+                </div>
+            )}
+
+            {!query && (
+                <div className="memory-tips">
+                    <h2>Search Tips</h2>
+                    <ul>
+                        <li>"What did we decide about the project deadline?"</li>
+                        <li>"Meeting with John"</li>
+                        <li>"Important action items"</li>
+                    </ul>
+                </div>
+            )}
+        </div>
     );
 }

@@ -1,82 +1,167 @@
-import { Link } from 'react-router-dom';
-import { useSettingsStore } from '../stores/settingsStore';
+/**
+ * Settings Page
+ *
+ * User preferences and accessibility options.
+ */
 
-export default function SettingsPage() {
-    const { backendUrl, setBackendUrl, fontSize, setFontSize } = useSettingsStore();
+import { useSettingsStore } from '../stores/settingsStore';
+import { clearAllData, getStorageStats } from '../lib/db';
+import { useState, useEffect } from 'react';
+import './SettingsPage.css';
+
+export function SettingsPage() {
+    const {
+        backendUrl,
+        setBackendUrl,
+        fontScale,
+        setFontScale,
+        highContrast,
+        setHighContrast,
+        reducedMotion,
+        setReducedMotion,
+        showConfidence,
+        setShowConfidence,
+        autoScroll,
+        setAutoScroll,
+        saveHistory,
+        setSaveHistory,
+        resetToDefaults,
+    } = useSettingsStore();
+
+    const [storageStats, setStorageStats] = useState({
+        sessions: 0,
+        transcripts: 0,
+        memories: 0,
+    });
+
+    useEffect(() => {
+        getStorageStats().then(setStorageStats);
+    }, []);
+
+    const handleClearData = async () => {
+        if (
+            confirm(
+                'Delete all local data? This includes sessions, transcripts, and memories. This cannot be undone.'
+            )
+        ) {
+            await clearAllData();
+            setStorageStats({ sessions: 0, transcripts: 0, memories: 0 });
+        }
+    };
 
     return (
-        <main className="page" role="main" aria-label="Settings">
-            <header className="page-header">
-                <Link to="/" className="btn btn-icon" aria-label="Go back">
-                    ←
-                </Link>
-                <h1 className="page-title">Settings</h1>
-                <div />
-            </header>
+        <div className="settings-page">
+            <h1>Settings</h1>
 
-            <div className="flex flex-col gap-4" style={{ marginBottom: '80px' }}>
-                {/* Backend URL */}
-                <div className="card">
-                    <h2 className="card-title">Backend URL</h2>
-                    <p className="text-muted mb-2" style={{ fontSize: 'var(--font-size-sm)' }}>
-                        Your laptop's IP address on the local network
-                    </p>
+            <section className="settings-section">
+                <h2>Backend</h2>
+                <label htmlFor="backend-url">Backend URL</label>
+                <input
+                    id="backend-url"
+                    type="url"
+                    value={backendUrl}
+                    onChange={(e) => setBackendUrl(e.target.value)}
+                    placeholder="http://192.168.1.100:8000"
+                />
+                <p className="setting-help">
+                    Enter your laptop's IP address and port for the ArthSetu backend.
+                </p>
+            </section>
+
+            <section className="settings-section">
+                <h2>Accessibility</h2>
+
+                <div className="setting-row">
+                    <label htmlFor="font-scale">Font Size</label>
+                    <select
+                        id="font-scale"
+                        value={fontScale}
+                        onChange={(e) => setFontScale(parseFloat(e.target.value))}
+                    >
+                        <option value="1.0">Normal</option>
+                        <option value="1.25">Large</option>
+                        <option value="1.5">Extra Large</option>
+                        <option value="1.75">Huge</option>
+                    </select>
+                </div>
+
+                <div className="setting-row">
+                    <label htmlFor="high-contrast">High Contrast</label>
                     <input
-                        type="text"
-                        className="input"
-                        value={backendUrl}
-                        onChange={(e) => setBackendUrl(e.target.value)}
-                        placeholder="https://192.168.1.100"
+                        id="high-contrast"
+                        type="checkbox"
+                        checked={highContrast}
+                        onChange={(e) => setHighContrast(e.target.checked)}
                     />
                 </div>
 
-                {/* Font Size */}
-                <div className="card">
-                    <h2 className="card-title">Caption Font Size</h2>
-                    <div className="flex gap-2">
-                        {(['small', 'medium', 'large'] as const).map((size) => (
-                            <button
-                                key={size}
-                                className={`btn ${fontSize === size ? 'btn-primary' : ''}`}
-                                onClick={() => setFontSize(size)}
-                                style={{ flex: 1 }}
-                            >
-                                {size.charAt(0).toUpperCase() + size.slice(1)}
-                            </button>
-                        ))}
-                    </div>
+                <div className="setting-row">
+                    <label htmlFor="reduced-motion">Reduced Motion</label>
+                    <input
+                        id="reduced-motion"
+                        type="checkbox"
+                        checked={reducedMotion}
+                        onChange={(e) => setReducedMotion(e.target.checked)}
+                    />
+                </div>
+            </section>
+
+            <section className="settings-section">
+                <h2>Captions</h2>
+
+                <div className="setting-row">
+                    <label htmlFor="show-confidence">Show Confidence</label>
+                    <input
+                        id="show-confidence"
+                        type="checkbox"
+                        checked={showConfidence}
+                        onChange={(e) => setShowConfidence(e.target.checked)}
+                    />
                 </div>
 
-                {/* About */}
-                <div className="card">
-                    <h2 className="card-title">About ArthSetu</h2>
-                    <p className="text-muted" style={{ fontSize: 'var(--font-size-sm)' }}>
-                        Privacy-first conversation assistant for deaf and hard-of-hearing users.
-                        All AI processing happens locally on your laptop.
-                    </p>
-                    <p className="text-muted mt-4" style={{ fontSize: 'var(--font-size-xs)' }}>
-                        Version 1.0.0
-                    </p>
+                <div className="setting-row">
+                    <label htmlFor="auto-scroll">Auto-scroll</label>
+                    <input
+                        id="auto-scroll"
+                        type="checkbox"
+                        checked={autoScroll}
+                        onChange={(e) => setAutoScroll(e.target.checked)}
+                    />
+                </div>
+            </section>
+
+            <section className="settings-section">
+                <h2>Privacy</h2>
+
+                <div className="setting-row">
+                    <label htmlFor="save-history">Save History Locally</label>
+                    <input
+                        id="save-history"
+                        type="checkbox"
+                        checked={saveHistory}
+                        onChange={(e) => setSaveHistory(e.target.checked)}
+                    />
                 </div>
 
-                {/* Privacy */}
-                <div className="card">
-                    <h2 className="card-title">Privacy</h2>
-                    <ul className="text-muted" style={{ fontSize: 'var(--font-size-sm)', paddingLeft: 'var(--space-4)' }}>
-                        <li>✓ All processing happens locally</li>
-                        <li>✓ No data sent to the cloud</li>
-                        <li>✓ No analytics or telemetry</li>
-                        <li>✓ You control your data</li>
-                    </ul>
+                <div className="storage-info">
+                    <p>Local storage: {storageStats.sessions} sessions, {storageStats.transcripts} transcripts, {storageStats.memories} memories</p>
                 </div>
-            </div>
 
-            <nav className="nav" aria-label="Main navigation">
-                <Link to="/" className="nav-link">🏠 Home</Link>
-                <Link to="/live" className="nav-link">🎙️ Live</Link>
-                <Link to="/history" className="nav-link">📋 History</Link>
-                <Link to="/settings" className="nav-link active">⚙️ Settings</Link>
-            </nav>
-        </main>
+                <button className="btn btn-danger btn-block" onClick={handleClearData}>
+                    Clear All Local Data
+                </button>
+            </section>
+
+            <section className="settings-section">
+                <button className="btn btn-secondary btn-block" onClick={resetToDefaults}>
+                    Reset to Defaults
+                </button>
+            </section>
+
+            <footer className="settings-footer">
+                <p>ArthSetu v1.0.0</p>
+                <p>Privacy-first • Local-only • Open Source</p>
+            </footer>
+        </div>
     );
 }

@@ -1,50 +1,36 @@
-/* Accessibility Styles */
+/**
+ * Accessibility Styles
+ *
+ * Focus visibility, screen reader support, and WCAG compliance.
+ */
 
-/* Focus indicators */
-:focus-visible {
+/* ============================================
+ * FOCUS STYLES
+ * Visible, high-contrast focus indicators
+ * ============================================ */
+
+/* Remove default outline, add custom */
+*:focus {
+    outline: none;
+}
+
+/* Visible focus ring for keyboard navigation */
+*:focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 2px;
 }
 
-/* Reduced motion */
-@media (prefers-reduced-motion: reduce) {
-
-    *,
-    *::before,
-    *::after {
-        animation-duration: 0.01ms !important;
-        animation-iteration-count: 1 !important;
-        transition-duration: 0.01ms !important;
-    }
+/* Focus within for containers */
+.focus-within:focus-within {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
 }
 
-/* High contrast mode support */
-@media (prefers-contrast: high) {
-    :root {
-        --color-text-primary: #ffffff;
-        --color-text-secondary: #cccccc;
-        --color-border: #666666;
-        --color-accent: #66cccc;
-    }
-}
+/* ============================================
+ * SCREEN READER ONLY
+ * Hidden visually, available to assistive tech
+ * ============================================ */
 
-/* Skip link */
-.skip-link {
-    position: absolute;
-    top: -40px;
-    left: 0;
-    background: var(--color-accent);
-    color: var(--color-background);
-    padding: var(--space-2) var(--space-4);
-    z-index: 100;
-    transition: top var(--transition-fast);
-}
-
-.skip-link:focus {
-    top: 0;
-}
-
-/* Screen reader only */
 .sr-only {
     position: absolute;
     width: 1px;
@@ -57,24 +43,217 @@
     border: 0;
 }
 
-/* Live region announcements */
-.live-region {
+/* Become visible on focus (skip links) */
+.sr-only-focusable:focus,
+.sr-only-focusable:active {
+    position: static;
+    width: auto;
+    height: auto;
+    padding: var(--space-2) var(--space-4);
+    margin: 0;
+    overflow: visible;
+    clip: auto;
+    white-space: normal;
+}
+
+/* ============================================
+ * SKIP LINK
+ * Jump to main content for keyboard users
+ * ============================================ */
+
+.skip-link {
     position: absolute;
-    left: -10000px;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
+    top: -100%;
+    left: 0;
+    z-index: var(--z-toast);
+    padding: var(--space-3) var(--space-4);
+    background: var(--color-accent);
+    color: var(--color-text-inverse);
+    text-decoration: none;
+    font-weight: var(--font-weight-medium);
+    border-radius: var(--radius-md);
 }
 
-/* Caption text - large and readable */
-.caption-text {
-    font-size: var(--font-size-2xl);
-    line-height: 1.5;
-    letter-spacing: 0.01em;
+.skip-link:focus {
+    top: var(--space-2);
+    left: var(--space-2);
 }
 
-/* Large touch targets */
-.touch-target {
-    min-height: 48px;
-    min-width: 48px;
+/* ============================================
+ * TOUCH TARGETS
+ * Minimum 44px for all interactive elements
+ * ============================================ */
+
+button,
+[role='button'],
+a,
+input,
+select,
+textarea {
+    min-height: var(--touch-target-min);
+}
+
+/* Inline links can be smaller but have padding */
+a:not(.btn) {
+    min-height: auto;
+    padding: var(--space-1) 0;
+}
+
+/* ============================================
+ * LIVE REGIONS
+ * Announce dynamic content to screen readers
+ * ============================================ */
+
+[aria-live='polite'],
+[aria-live='assertive'] {
+    /* Ensure content is announced */
+}
+
+/* Status messages */
+.status-message {
+    position: fixed;
+    bottom: var(--space-4);
+    left: 50%;
+    transform: translateX(-50%);
+    padding: var(--space-3) var(--space-6);
+    background: var(--color-bg-elevated);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-lg);
+    z-index: var(--z-toast);
+}
+
+/* ============================================
+ * COLOR CONTRAST HELPERS
+ * ============================================ */
+
+/* Low vision text */
+.text-high-contrast {
+    color: var(--color-text-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+/* Error states - accessible colors */
+.error-text {
+    color: var(--color-error);
+}
+
+.error-border {
+    border-color: var(--color-error);
+}
+
+/* Success states */
+.success-text {
+    color: var(--color-success);
+}
+
+/* ============================================
+ * MOTION ACCESSIBILITY
+ * ============================================ */
+
+/* Disable animations when reduced motion preferred */
+@media (prefers-reduced-motion: reduce) {
+
+    .animate,
+    .transition {
+        animation: none !important;
+        transition: none !important;
+    }
+}
+
+/* ============================================
+ * CONTENT VISIBILITY
+ * ============================================ */
+
+/* For content that may change */
+.caption-new {
+    background: var(--color-surface);
+    animation: highlight 2s ease-out;
+}
+
+@keyframes highlight {
+    from {
+        background: var(--color-accent-muted);
+    }
+
+    to {
+        background: transparent;
+    }
+}
+
+/* Reduced motion alternative */
+@media (prefers-reduced-motion: reduce) {
+    .caption-new {
+        animation: none;
+        border-left: 3px solid var(--color-accent);
+    }
+}
+
+/* ============================================
+ * FORM ACCESSIBILITY
+ * ============================================ */
+
+/* Labels */
+label {
+    display: block;
+    margin-bottom: var(--space-2);
+    font-weight: var(--font-weight-medium);
+    color: var(--color-text-secondary);
+}
+
+/* Required indicator */
+.required::after {
+    content: ' *';
+    color: var(--color-error);
+}
+
+/* Error messages */
+.field-error {
+    margin-top: var(--space-2);
+    font-size: var(--font-size-sm);
+    color: var(--color-error);
+}
+
+/* Disabled states */
+[disabled],
+[aria-disabled='true'] {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* ============================================
+ * LOADING STATES
+ * ============================================ */
+
+.loading {
+    position: relative;
+    color: transparent;
+}
+
+.loading::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 20px;
+    height: 20px;
+    margin: -10px 0 0 -10px;
+    border: 2px solid var(--color-border);
+    border-top-color: var(--color-accent);
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .loading::after {
+        animation: none;
+        border-color: var(--color-accent);
+    }
 }

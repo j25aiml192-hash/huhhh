@@ -1,57 +1,213 @@
-/* CSS Custom Properties - Design System */
+/**
+ * ArthSetu Design System
+ *
+ * Accessibility-first CSS with:
+ * - High contrast ratios (WCAG AAA)
+ * - Clear typography
+ * - Minimal motion
+ * - Focus visibility
+ * - Semantic color names
+ */
+
 :root {
-  /* Colors - Dark, muted, enterprise-grade */
-  --color-background: #0a0a0b;
-  --color-surface: #121214;
-  --color-surface-elevated: #1a1a1e;
-  --color-border: #2a2a2e;
-  
-  /* Accent - Petroleum Teal */
-  --color-accent: #4a9a9c;
-  --color-accent-hover: #5ab0b2;
-  --color-accent-muted: #1a3a3f;
-  
-  /* Text */
-  --color-text-primary: #e8e8e8;
-  --color-text-secondary: #888888;
-  --color-text-muted: #555555;
-  
-  /* Status */
+  /* ============================================
+   * COLOR SYSTEM
+   * Enterprise-grade, calm, professional
+   * ============================================ */
+
+  /* Base colors - near-black foundation */
+  --color-bg-primary: #0d0e10;
+  --color-bg-secondary: #14161a;
+  --color-bg-tertiary: #1a1d22;
+  --color-bg-elevated: #1e2228;
+
+  /* Surface colors - for cards, inputs */
+  --color-surface: #22262e;
+  --color-surface-hover: #2a2f38;
+  --color-surface-active: #323840;
+
+  /* Border colors */
+  --color-border: #2e333b;
+  --color-border-focus: #4a8fa8;
+  --color-border-error: #c45c5c;
+
+  /* Text colors - high contrast */
+  --color-text-primary: #e8eaed;
+  --color-text-secondary: #a8adb5;
+  --color-text-tertiary: #6b7280;
+  --color-text-inverse: #0d0e10;
+
+  /* Accent - petroleum teal (single accent) */
+  --color-accent: #4a8fa8;
+  --color-accent-hover: #5ba0b8;
+  --color-accent-muted: #3a7a92;
+
+  /* Status colors - muted, not alarming */
   --color-success: #4a9a6a;
-  --color-warning: #9a8a4a;
-  --color-error: #9a4a4a;
-  
-  /* Typography */
-  --font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --color-warning: #b8963a;
+  --color-error: #c45c5c;
+  --color-info: #4a8fa8;
+
+  /* ============================================
+   * TYPOGRAPHY
+   * Readable, professional, accessible
+   * ============================================ */
+
+  /* Font family - system fonts for performance */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+    Oxygen, Ubuntu, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', Consolas, Monaco, monospace;
+
+  /* Font sizes - rem for user scaling */
   --font-size-xs: 0.75rem;
+  /* 12px */
   --font-size-sm: 0.875rem;
+  /* 14px */
   --font-size-base: 1rem;
+  /* 16px */
   --font-size-lg: 1.125rem;
+  /* 18px */
   --font-size-xl: 1.25rem;
+  /* 20px */
   --font-size-2xl: 1.5rem;
+  /* 24px */
   --font-size-3xl: 2rem;
-  
-  /* Spacing */
+  /* 32px */
+
+  /* Caption sizes - larger for readability */
+  --font-size-caption: 1.25rem;
+  --font-size-caption-lg: 1.5rem;
+
+  /* Line heights - comfortable reading */
+  --line-height-tight: 1.25;
+  --line-height-normal: 1.5;
+  --line-height-relaxed: 1.75;
+
+  /* Font weights */
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+
+  /* Letter spacing */
+  --letter-spacing-tight: -0.01em;
+  --letter-spacing-normal: 0;
+  --letter-spacing-wide: 0.02em;
+
+  /* ============================================
+   * SPACING
+   * Consistent, generous for touch
+   * ============================================ */
+
   --space-1: 0.25rem;
+  /* 4px */
   --space-2: 0.5rem;
+  /* 8px */
   --space-3: 0.75rem;
+  /* 12px */
   --space-4: 1rem;
+  /* 16px */
   --space-5: 1.25rem;
+  /* 20px */
   --space-6: 1.5rem;
+  /* 24px */
   --space-8: 2rem;
+  /* 32px */
   --space-10: 2.5rem;
+  /* 40px */
   --space-12: 3rem;
-  
-  /* Borders */
+  /* 48px */
+
+  /* Touch targets - minimum 44px */
+  --touch-target-min: 44px;
+  --touch-target-comfortable: 48px;
+
+  /* ============================================
+   * LAYOUT
+   * ============================================ */
+
   --radius-sm: 4px;
   --radius-md: 8px;
   --radius-lg: 12px;
-  
-  /* Shadows */
+  --radius-full: 9999px;
+
+  --container-max: 480px;
+  /* Mobile-optimized */
+  --header-height: 56px;
+  --nav-height: 64px;
+
+  /* ============================================
+   * MOTION
+   * Minimal, respects prefers-reduced-motion
+   * ============================================ */
+
+  --duration-fast: 100ms;
+  --duration-normal: 200ms;
+  --duration-slow: 300ms;
+  --easing-default: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* ============================================
+   * SHADOWS
+   * Subtle, not distracting
+   * ============================================ */
+
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 4px 6px rgba(0, 0, 0, 0.4);
-  
-  /* Transitions */
-  --transition-fast: 150ms ease;
-  --transition-normal: 250ms ease;
+  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 4px 16px rgba(0, 0, 0, 0.5);
+
+  /* ============================================
+   * Z-INDEX
+   * ============================================ */
+
+  --z-base: 0;
+  --z-sticky: 100;
+  --z-modal: 200;
+  --z-toast: 300;
+}
+
+/* ============================================
+ * HIGH CONTRAST MODE
+ * ============================================ */
+
+[data-high-contrast='true'] {
+  --color-text-primary: #ffffff;
+  --color-text-secondary: #d0d4da;
+  --color-border: #4a5060;
+  --color-accent: #6ab0c8;
+  --color-bg-primary: #000000;
+  --color-bg-secondary: #0a0a0a;
+}
+
+/* ============================================
+ * REDUCED MOTION
+ * ============================================ */
+
+@media (prefers-reduced-motion: reduce) {
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ============================================
+ * FONT SCALE (controlled via JS)
+ * ============================================ */
+
+[data-font-scale='1.25'] {
+  font-size: 125%;
+}
+
+[data-font-scale='1.5'] {
+  font-size: 150%;
+}
+
+[data-font-scale='1.75'] {
+  font-size: 175%;
+}
+
+[data-font-scale='2.0'] {
+  font-size: 200%;
 }

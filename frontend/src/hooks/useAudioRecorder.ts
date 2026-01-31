@@ -1,87 +1,198 @@
-import { useCallback, useRef } from 'react';
+/**
+ * Audio Recorder Hook
+ *
+ * Captures microphone audio and emits chunks for WebSocket streaming.
+ * Configured for 16kHz mono PCM as expected by backend.
+ */
 
-interface UseAudioRecorderOptions {
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+export type RecorderState = 'inactive' | 'requesting' | 'recording' | 'paused' | 'error';
+
+export interface UseAudioRecorderOptions {
     onAudioChunk: (chunk: ArrayBuffer) => void;
+    chunkIntervalMs?: number;
+    sampleRate?: number;
 }
 
-export function useAudioRecorder({ onAudioChunk }: UseAudioRecorderOptions) {
-    const streamRef = useRef<MediaStream | null>(null);
+export interface UseAudioRecorderReturn {
+    state: RecorderState;
+    start: () => Promise<void>;
+    stop: () => void;
+    pause: () => void;
+    resume: () => void;
+    error: string | null;
+}
+
+/**
+ * Audio recorder hook for microphone capture
+ */
+export function useAudioRecorder(
+    options: UseAudioRecorderOptions
+): UseAudioRecorderReturn {
+    const { onAudioChunk, chunkIntervalMs = 500, sampleRate = 16000 } = options;
+
+    const [state, setState] = useState<RecorderState>('inactive');
+    const [error, setError] = useState<string | null>(null);
+
+    const mediaStreamRef = useRef<MediaStream | null>(null);
     const audioContextRef = useRef<AudioContext | null>(null);
     const processorRef = useRef<ScriptProcessorNode | null>(null);
+    const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+    const bufferRef = useRef<Float32Array[]>([]);
+    const intervalRef = useRef<number | null>(null);
 
-    const startRecording = useCallback(async () => {
+    // Flush buffer and send chunk
+    const flushBuffer = useCallback(() => {
+        if (bufferRef.current.length === 0) return;
+
+        // Concatenate all buffered samples
+        const totalLength = bufferRef.current.reduce((acc, arr) => acc + arr.length, 0);
+        const combined = new Float32Array(totalLength);
+        let offset = 0;
+        for (const arr of bufferRef.current) {
+            combined.set(arr, offset);
+            offset += arr.length;
+        }
+        bufferRef.current = [];
+
+        // Convert to 16-bit PCM
+        const pcmData = new Int16Array(combined.length);
+        for (let i = 0; i < combined.length; i++) {
+            const s = Math.max(-1, Math.min(1, combined[i]));
+            pcmData[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+
+        onAudioChunk(pcmData.buffer);
+    }, [onAudioChunk]);
+
+    // Start recording
+    const start = useCallback(async () => {
         try {
+            setState('requesting');
+            setError(null);
+
             // Request microphone access
             const stream = await navigator.mediaDevices.getUserMedia({
                 audio: {
-                    sampleRate: 16000,
                     channelCount: 1,
+                    sampleRate: sampleRate,
                     echoCancellation: true,
                     noiseSuppression: true,
-                    autoGainControl: true,
                 },
             });
 
-            streamRef.current = stream;
+            mediaStreamRef.current = stream;
 
             // Create audio context
-            const audioContext = new AudioContext({ sampleRate: 16000 });
+            const audioContext = new AudioContext({ sampleRate });
             audioContextRef.current = audioContext;
 
             // Create source from stream
             const source = audioContext.createMediaStreamSource(stream);
+            sourceRef.current = source;
 
             // Create script processor for raw audio access
+            // Note: ScriptProcessorNode is deprecated but AudioWorklet requires more setup
             const processor = audioContext.createScriptProcessor(4096, 1, 1);
             processorRef.current = processor;
 
             processor.onaudioprocess = (e) => {
                 const inputData = e.inputBuffer.getChannelData(0);
-                // Convert float32 to int16
-                const int16Data = float32ToInt16(inputData);
-                onAudioChunk(int16Data.buffer);
+                bufferRef.current.push(new Float32Array(inputData));
             };
 
-            // Connect nodes
+            // Connect: source -> processor -> destination (required for processing)
             source.connect(processor);
             processor.connect(audioContext.destination);
 
-        } catch (error) {
-            console.error('Failed to start recording:', error);
-            throw error;
-        }
-    }, [onAudioChunk]);
+            // Start interval to flush buffer
+            intervalRef.current = window.setInterval(flushBuffer, chunkIntervalMs);
 
-    const stopRecording = useCallback(async () => {
+            setState('recording');
+            console.log('Audio recording started');
+        } catch (e) {
+            console.error('Failed to start recording:', e);
+            const message = e instanceof Error ? e.message : 'Microphone access denied';
+            setError(message);
+            setState('error');
+        }
+    }, [sampleRate, chunkIntervalMs, flushBuffer]);
+
+    // Stop recording
+    const stop = useCallback(() => {
+        // Stop interval
+        if (intervalRef.current) {
+            clearInterval(intervalRef.current);
+            intervalRef.current = null;
+        }
+
+        // Flush remaining buffer
+        flushBuffer();
+
         // Disconnect processor
         if (processorRef.current) {
             processorRef.current.disconnect();
             processorRef.current = null;
         }
 
+        // Disconnect source
+        if (sourceRef.current) {
+            sourceRef.current.disconnect();
+            sourceRef.current = null;
+        }
+
         // Close audio context
         if (audioContextRef.current) {
-            await audioContextRef.current.close();
+            audioContextRef.current.close();
             audioContextRef.current = null;
         }
 
-        // Stop all tracks
-        if (streamRef.current) {
-            streamRef.current.getTracks().forEach((track) => track.stop());
-            streamRef.current = null;
+        // Stop media stream tracks
+        if (mediaStreamRef.current) {
+            mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+            mediaStreamRef.current = null;
         }
+
+        bufferRef.current = [];
+        setState('inactive');
+        console.log('Audio recording stopped');
+    }, [flushBuffer]);
+
+    // Pause recording
+    const pause = useCallback(() => {
+        if (intervalRef.current) {
+            clearInterval(intervalRef.current);
+            intervalRef.current = null;
+        }
+        setState('paused');
+        console.log('Audio recording paused');
     }, []);
 
-    return { startRecording, stopRecording };
-}
+    // Resume recording
+    const resume = useCallback(() => {
+        if (state === 'paused') {
+            intervalRef.current = window.setInterval(flushBuffer, chunkIntervalMs);
+            setState('recording');
+            console.log('Audio recording resumed');
+        }
+    }, [state, chunkIntervalMs, flushBuffer]);
 
-// Convert float32 audio samples to int16
-function float32ToInt16(float32Array: Float32Array): Int16Array {
-    const int16Array = new Int16Array(float32Array.length);
-    for (let i = 0; i < float32Array.length; i++) {
-        // Clamp to [-1, 1] range and convert to int16
-        const s = Math.max(-1, Math.min(1, float32Array[i]));
-        int16Array[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-    }
-    return int16Array;
+    // Cleanup on unmount
+    useEffect(() => {
+        return () => {
+            if (state === 'recording' || state === 'paused') {
+                stop();
+            }
+        };
+    }, [state, stop]);
+
+    return {
+        state,
+        start,
+        stop,
+        pause,
+        resume,
+        error,
+    };
 }

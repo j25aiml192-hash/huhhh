@@ -1,0 +1,115 @@
+.caption-display {
+    flex: 1;
+    overflow-y: auto;
+    padding: var(--space-4);
+    scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .caption-display {
+        scroll-behavior: auto;
+    }
+}
+
+.caption-empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+}
+
+.caption-placeholder {
+    color: var(--color-text-tertiary);
+    font-size: var(--font-size-lg);
+}
+
+.caption-line {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-3);
+    padding: var(--space-3);
+    margin-bottom: var(--space-2);
+    border-radius: var(--radius-md);
+    background: var(--color-bg-secondary);
+    border-left: 3px solid var(--color-border);
+}
+
+.caption-line[data-speaker='user'] {
+    border-left-color: var(--color-accent);
+    background: var(--color-bg-tertiary);
+}
+
+.caption-partial {
+    opacity: 0.7;
+    border-left-style: dashed;
+}
+
+.caption-new {
+    animation: fadeIn var(--duration-normal) var(--easing-default);
+}
+
+@keyframes fadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(4px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .caption-new {
+        animation: none;
+    }
+}
+
+.caption-time {
+    flex-shrink: 0;
+    font-size: var(--font-size-xs);
+    color: var(--color-text-tertiary);
+    font-variant-numeric: tabular-nums;
+    min-width: 48px;
+}
+
+.caption-text {
+    flex: 1;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-relaxed);
+    color: var(--color-text-primary);
+}
+
+.caption-confidence {
+    flex-shrink: 0;
+    font-size: var(--font-size-xs);
+    color: var(--color-text-tertiary);
+    padding: var(--space-1) var(--space-2);
+    background: var(--color-surface);
+    border-radius: var(--radius-sm);
+}
+
+.caption-typing {
+    color: var(--color-accent);
+    animation: blink 1s infinite;
+}
+
+@keyframes blink {
+
+    0%,
+    100% {
+        opacity: 0.3;
+    }
+
+    50% {
+        opacity: 1;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .caption-typing {
+        animation: none;
+        opacity: 0.7;
+    }
+}

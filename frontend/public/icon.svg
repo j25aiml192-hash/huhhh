@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- ArthSetu Logo - Bridge symbolizing connection -->
+  <defs>
+    <linearGradient id="teal" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#4a8fa8"/>
+      <stop offset="100%" style="stop-color:#3a7a92"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background circle -->
+  <circle cx="50" cy="50" r="48" fill="#0d0e10"/>
+
+  <!-- Bridge arch -->
+  <path d="M 15 65 Q 50 25, 85 65" stroke="url(#teal)" stroke-width="6" fill="none" stroke-linecap="round"/>
+
+  <!-- Bridge pillars -->
+  <line x1="25" y1="50" x2="25" y2="75" stroke="url(#teal)" stroke-width="4" stroke-linecap="round"/>
+  <line x1="75" y1="50" x2="75" y2="75" stroke="url(#teal)" stroke-width="4" stroke-linecap="round"/>
+
+  <!-- Sound waves (speech indicator) -->
+  <path d="M 45 38 Q 50 35, 55 38" stroke="#e8eaed" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <path d="M 42 33 Q 50 28, 58 33" stroke="#e8eaed" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <path d="M 39 28 Q 50 21, 61 28" stroke="#e8eaed" stroke-width="2" fill="none" stroke-linecap="round"/>
+</svg>

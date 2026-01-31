@@ -1,96 +1,91 @@
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+/**
+ * Suggestions Page
+ *
+ * AI-powered response suggestions based on conversation context.
+ */
+
+import { useState, useEffect } from 'react';
+import { useSessionStore } from '../stores/sessionStore';
+import { useCaptionStore } from '../stores/captionStore';
 import { api } from '../services/api';
+import { SuggestionList } from '../components/SuggestionCard';
+import './SuggestionsPage.css';
 
-export default function SuggestionsPage() {
-    const [input, setInput] = useState('');
+export function SuggestionsPage() {
+    const { currentSession } = useSessionStore();
+    const { captions } = useCaptionStore();
+
     const [suggestions, setSuggestions] = useState<string[]>([]);
-    const [loading, setLoading] = useState(false);
+    const [isLoading, setIsLoading] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [lastContext, setLastContext] = useState('');
 
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!input.trim()) return;
+    // Get last utterance from captions
+    const lastCaption = captions.filter((c) => !c.isPartial).slice(-1)[0];
+    const lastUtterance = lastCaption?.text || '';
 
-        setLoading(true);
+    // Fetch suggestions
+    const fetchSuggestions = async () => {
+        if (!lastUtterance) {
+            setError('No recent conversation to generate suggestions from.');
+            return;
+        }
+
+        setIsLoading(true);
+        setError(null);
+
         try {
-            const response = await api.getSuggestions(input);
+            const response = await api.getSuggestions(
+                lastUtterance,
+                undefined,
+                currentSession?.id
+            );
             setSuggestions(response.suggestions);
-        } catch (error) {
-            console.error('Failed to get suggestions:', error);
-            // Fallback suggestions
-            setSuggestions([
-                "Could you repeat that?",
-                "That's interesting, tell me more.",
-                "I understand. What do you think we should do?",
-            ]);
+            setLastContext(lastUtterance);
+        } catch (e) {
+            console.error('Failed to get suggestions:', e);
+            setError('Unable to generate suggestions. Backend may be unavailable.');
         } finally {
-            setLoading(false);
+            setIsLoading(false);
         }
     };
 
-    const copySuggestion = (text: string) => {
-        navigator.clipboard.writeText(text);
-    };
+    // Auto-fetch when page loads with new context
+    useEffect(() => {
+        if (lastUtterance && lastUtterance !== lastContext) {
+            fetchSuggestions();
+        }
+    }, [lastUtterance]);
 
     return (
-        <main className="page" role="main" aria-label="Response Suggestions">
-            <header className="page-header">
-                <Link to="/" className="btn btn-icon" aria-label="Go back">
-                    ←
-                </Link>
-                <h1 className="page-title">What Should I Say?</h1>
-                <div />
+        <div className="suggestions-page">
+            <header className="suggestions-header">
+                <h1>Response Suggestions</h1>
+                {lastUtterance && (
+                    <div className="context-preview">
+                        <span className="context-label">Based on:</span>
+                        <p className="context-text">"{lastUtterance}"</p>
+                    </div>
+                )}
             </header>
 
-            <form onSubmit={handleSubmit} className="mb-4">
-                <label htmlFor="utterance" className="sr-only">
-                    What did the other person say?
-                </label>
-                <input
-                    id="utterance"
-                    type="text"
-                    className="input mb-2"
-                    placeholder="What did they say?"
-                    value={input}
-                    onChange={(e) => setInput(e.target.value)}
-                    aria-describedby="utterance-hint"
+            <main className="suggestions-content">
+                <SuggestionList
+                    suggestions={suggestions}
+                    isLoading={isLoading}
+                    error={error}
                 />
-                <p id="utterance-hint" className="text-muted text-center mb-4" style={{ fontSize: 'var(--font-size-sm)' }}>
-                    Type or paste what the other person said
-                </p>
+            </main>
+
+            <footer className="suggestions-footer">
                 <button
-                    type="submit"
-                    className="btn btn-primary"
-                    style={{ width: '100%' }}
-                    disabled={loading || !input.trim()}
+                    className="btn btn-primary btn-block"
+                    onClick={fetchSuggestions}
+                    disabled={isLoading || !lastUtterance}
                 >
-                    {loading ? 'Thinking...' : 'Get Suggestions'}
+                    {isLoading ? 'Generating...' : 'Refresh Suggestions'}
                 </button>
-            </form>
-
-            <div className="flex flex-col gap-2" style={{ marginBottom: '80px' }}>
-                {suggestions.map((suggestion, index) => (
-                    <button
-                        key={index}
-                        className="card"
-                        onClick={() => copySuggestion(suggestion)}
-                        style={{ textAlign: 'left', cursor: 'pointer' }}
-                        aria-label={`Copy suggestion: ${suggestion}`}
-                    >
-                        <p className="caption-text">{suggestion}</p>
-                        <p className="text-muted" style={{ fontSize: 'var(--font-size-xs)', marginTop: 'var(--space-2)' }}>
-                            Tap to copy
-                        </p>
-                    </button>
-                ))}
-            </div>
-
-            <nav className="nav" aria-label="Main navigation">
-                <Link to="/" className="nav-link">🏠 Home</Link>
-                <Link to="/live" className="nav-link">🎙️ Live</Link>
-                <Link to="/history" className="nav-link">📋 History</Link>
-                <Link to="/settings" className="nav-link">⚙️ Settings</Link>
-            </nav>
-        </main>
+            </footer>
+        </div>
     );
 }
