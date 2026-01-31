@@ -1,13 +1,5 @@
-/**
- * WebSocket Hook for Real-time Transcription
- *
- * Handles connection lifecycle, reconnection, and message parsing.
- * Designed for reliability under network instability.
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-// Connection states
 export type ConnectionState =
     | 'disconnected'
     | 'connecting'
@@ -15,7 +7,6 @@ export type ConnectionState =
     | 'reconnecting'
     | 'error';
 
-// Message types from backend
 export interface TranscriptionMessage {
     type: 'transcription';
     text: string;
@@ -38,7 +29,6 @@ export interface ErrorMessage {
 
 export type ServerMessage = TranscriptionMessage | StatusMessage | ErrorMessage;
 
-// Hook options
 export interface UseWebSocketOptions {
     sessionId: string;
     backendUrl: string;
@@ -50,7 +40,6 @@ export interface UseWebSocketOptions {
     reconnectDelayMs?: number;
 }
 
-// Hook return type
 export interface UseWebSocketReturn {
     state: ConnectionState;
     connect: () => void;
@@ -60,9 +49,6 @@ export interface UseWebSocketReturn {
     reconnectAttempts: number;
 }
 
-/**
- * WebSocket hook for real-time transcription
- */
 export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     const {
         sessionId,
@@ -82,10 +68,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     const reconnectTimeoutRef = useRef<number | null>(null);
     const isIntentionalDisconnect = useRef(false);
 
-    // Build WebSocket URL
     const wsUrl = `${backendUrl.replace('http', 'ws')}/ws/transcribe/${sessionId}`;
 
-    // Update state and notify
     const updateState = useCallback(
         (newState: ConnectionState) => {
             setState(newState);
@@ -94,12 +78,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         [onConnectionChange]
     );
 
-    // Handle incoming messages
     const handleMessage = useCallback(
         (event: MessageEvent) => {
             try {
-                const message = JSON.parse(event.data) as ServerMessage;
-
+                const message = JSON.parse(event.data as string) as ServerMessage;
                 switch (message.type) {
                     case 'transcription':
                         onTranscription?.(message);
@@ -110,8 +92,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
                     case 'error':
                         onError?.(message);
                         break;
-                    default:
-                        console.warn('Unknown message type:', message);
                 }
             } catch (e) {
                 console.error('Failed to parse WebSocket message:', e);
@@ -120,9 +100,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         [onTranscription, onStatus, onError]
     );
 
-    // Connect to WebSocket
     const connect = useCallback(() => {
-        // Cleanup existing connection
         if (wsRef.current) {
             wsRef.current.close();
         }
@@ -134,86 +112,61 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             const ws = new WebSocket(wsUrl);
             ws.binaryType = 'arraybuffer';
 
-            ws.onopen = () => {
-                console.log('WebSocket connected');
+            ws.onopen = (): void => {
                 updateState('connected');
                 setReconnectAttempts(0);
             };
 
             ws.onmessage = handleMessage;
 
-            ws.onclose = (event) => {
-                console.log('WebSocket closed:', event.code, event.reason);
+            ws.onclose = (): void => {
                 wsRef.current = null;
-
-                // Don't reconnect if intentional
                 if (isIntentionalDisconnect.current) {
                     updateState('disconnected');
                     return;
                 }
-
-                // Attempt reconnect
                 if (reconnectAttempts < maxReconnectAttempts) {
                     updateState('reconnecting');
                     setReconnectAttempts((prev) => prev + 1);
-
                     const delay = reconnectDelayMs * Math.pow(1.5, reconnectAttempts);
-                    console.log(`Reconnecting in ${delay}ms (attempt ${reconnectAttempts + 1})`);
-
                     reconnectTimeoutRef.current = window.setTimeout(() => {
                         connect();
                     }, delay);
                 } else {
                     updateState('error');
-                    console.error('Max reconnect attempts reached');
                 }
             };
 
-            ws.onerror = (error) => {
-                console.error('WebSocket error:', error);
+            ws.onerror = (): void => {
                 // onclose will be called after this
             };
 
             wsRef.current = ws;
-        } catch (e) {
-            console.error('Failed to create WebSocket:', e);
+        } catch {
             updateState('error');
         }
-    }, [
-        wsUrl,
-        handleMessage,
-        updateState,
-        reconnectAttempts,
-        maxReconnectAttempts,
-        reconnectDelayMs,
-    ]);
+    }, [wsUrl, handleMessage, updateState, reconnectAttempts, maxReconnectAttempts, reconnectDelayMs]);
 
-    // Disconnect
     const disconnect = useCallback(() => {
         isIntentionalDisconnect.current = true;
-
         if (reconnectTimeoutRef.current) {
             clearTimeout(reconnectTimeoutRef.current);
             reconnectTimeoutRef.current = null;
         }
-
         if (wsRef.current) {
             wsRef.current.close(1000, 'User disconnected');
             wsRef.current = null;
         }
-
         updateState('disconnected');
         setReconnectAttempts(0);
     }, [updateState]);
 
-    // Send audio data
     const sendAudio = useCallback((audioData: ArrayBuffer) => {
         if (wsRef.current?.readyState === WebSocket.OPEN) {
             wsRef.current.send(audioData);
         }
     }, []);
 
-    // Cleanup on unmount
     useEffect(() => {
         return () => {
             disconnect();

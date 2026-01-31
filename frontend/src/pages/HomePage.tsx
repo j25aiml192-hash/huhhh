@@ -1,33 +1,24 @@
-/**
- * Home Page
- *
- * Landing page with:
- * - Session start/stop
- * - Connection status
- * - Quick actions
- */
-
+import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSessionStore } from '../stores/sessionStore';
 import { useConnectionStore } from '../stores/connectionStore';
 import './HomePage.css';
 
-export function HomePage() {
+export function HomePage(): React.ReactElement {
     const navigate = useNavigate();
-    const { currentSession, createSession, endSession, isLoading } =
-        useSessionStore();
+    const { currentSession, createSession, endSession, isLoading } = useSessionStore();
     const { backendHealth, canUseLiveFeatures } = useConnectionStore();
 
-    const handleStartSession = async () => {
+    const handleStartSession = async (): Promise<void> => {
         await createSession();
         navigate('/captions');
     };
 
-    const handleEndSession = async () => {
+    const handleEndSession = async (): Promise<void> => {
         await endSession();
     };
 
-    const handleContinueSession = () => {
+    const handleContinueSession = (): void => {
         navigate('/captions');
     };
 
@@ -40,23 +31,14 @@ export function HomePage() {
                 <p className="home-subtitle">Your conversation companion</p>
             </header>
 
-            <section className="home-status" aria-label="System status">
+            <section className="home-status">
                 <div className="status-card">
-                    <span className="status-icon" aria-hidden="true">
+                    <span className="status-icon">
                         {isReady ? '✓' : backendHealth === 'loading' ? '⋯' : '!'}
                     </span>
                     <div className="status-info">
                         <span className="status-label">
-                            {isReady
-                                ? 'Ready'
-                                : backendHealth === 'loading'
-                                    ? 'Loading AI models...'
-                                    : 'Backend unavailable'}
-                        </span>
-                        <span className="status-detail">
-                            {isReady
-                                ? 'All systems operational'
-                                : 'Some features may be limited'}
+                            {isReady ? 'Ready' : backendHealth === 'loading' ? 'Loading AI...' : 'Backend unavailable'}
                         </span>
                     </div>
                 </div>
@@ -65,36 +47,17 @@ export function HomePage() {
             <section className="home-actions">
                 {currentSession ? (
                     <>
-                        <div className="session-info">
-                            <p>
-                                You have an active session
-                                {currentSession.title && `: ${currentSession.title}`}
-                            </p>
-                            <p className="session-meta">
-                                {currentSession.entryCount} entries •{' '}
-                                {new Date(currentSession.updatedAt).toLocaleTimeString()}
-                            </p>
-                        </div>
-
-                        <button
-                            className="btn btn-primary btn-lg btn-block"
-                            onClick={handleContinueSession}
-                        >
+                        <button className="btn btn-primary btn-block" onClick={handleContinueSession}>
                             Continue Session
                         </button>
-
-                        <button
-                            className="btn btn-secondary btn-block"
-                            onClick={handleEndSession}
-                            disabled={isLoading}
-                        >
+                        <button className="btn btn-secondary btn-block" onClick={() => void handleEndSession()} disabled={isLoading}>
                             End Session
                         </button>
                     </>
                 ) : (
                     <button
-                        className="btn btn-primary btn-lg btn-block"
-                        onClick={handleStartSession}
+                        className="btn btn-primary btn-block"
+                        onClick={() => void handleStartSession()}
                         disabled={isLoading || !isReady}
                     >
                         {isLoading ? 'Starting...' : 'Start New Session'}
@@ -103,39 +66,18 @@ export function HomePage() {
             </section>
 
             <section className="home-features">
-                <h2 className="sr-only">Features</h2>
                 <div className="feature-grid">
-                    <button
-                        className="feature-card"
-                        onClick={() => navigate('/history')}
-                        aria-label="View session history"
-                    >
-                        <span className="feature-icon" aria-hidden="true">
-                            📋
-                        </span>
-                        <span className="feature-name">History</span>
+                    <button className="feature-card" onClick={() => navigate('/history')}>
+                        <span>📋</span>
+                        <span>History</span>
                     </button>
-
-                    <button
-                        className="feature-card"
-                        onClick={() => navigate('/memory')}
-                        aria-label="Search memories"
-                    >
-                        <span className="feature-icon" aria-hidden="true">
-                            🧠
-                        </span>
-                        <span className="feature-name">Memory</span>
+                    <button className="feature-card" onClick={() => navigate('/memory')}>
+                        <span>🧠</span>
+                        <span>Memory</span>
                     </button>
-
-                    <button
-                        className="feature-card"
-                        onClick={() => navigate('/settings')}
-                        aria-label="Settings"
-                    >
-                        <span className="feature-icon" aria-hidden="true">
-                            ⚙️
-                        </span>
-                        <span className="feature-name">Settings</span>
+                    <button className="feature-card" onClick={() => navigate('/settings')}>
+                        <span>⚙️</span>
+                        <span>Settings</span>
                     </button>
                 </div>
             </section>

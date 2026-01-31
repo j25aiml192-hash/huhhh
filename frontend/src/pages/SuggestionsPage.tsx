@@ -1,17 +1,11 @@
-/**
- * Suggestions Page
- *
- * AI-powered response suggestions based on conversation context.
- */
-
-import { useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useSessionStore } from '../stores/sessionStore';
 import { useCaptionStore } from '../stores/captionStore';
 import { api } from '../services/api';
 import { SuggestionList } from '../components/SuggestionCard';
 import './SuggestionsPage.css';
 
-export function SuggestionsPage() {
+export function SuggestionsPage(): React.ReactElement {
     const { currentSession } = useSessionStore();
     const { captions } = useCaptionStore();
 
@@ -20,42 +14,33 @@ export function SuggestionsPage() {
     const [error, setError] = useState<string | null>(null);
     const [lastContext, setLastContext] = useState('');
 
-    // Get last utterance from captions
     const lastCaption = captions.filter((c) => !c.isPartial).slice(-1)[0];
     const lastUtterance = lastCaption?.text || '';
 
-    // Fetch suggestions
-    const fetchSuggestions = async () => {
+    const fetchSuggestions = async (): Promise<void> => {
         if (!lastUtterance) {
-            setError('No recent conversation to generate suggestions from.');
+            setError('No recent conversation.');
             return;
         }
-
         setIsLoading(true);
         setError(null);
-
         try {
-            const response = await api.getSuggestions(
-                lastUtterance,
-                undefined,
-                currentSession?.id
-            );
+            const response = await api.getSuggestions(lastUtterance, undefined, currentSession?.id);
             setSuggestions(response.suggestions);
             setLastContext(lastUtterance);
         } catch (e) {
             console.error('Failed to get suggestions:', e);
-            setError('Unable to generate suggestions. Backend may be unavailable.');
+            setError('Unable to generate suggestions.');
         } finally {
             setIsLoading(false);
         }
     };
 
-    // Auto-fetch when page loads with new context
     useEffect(() => {
         if (lastUtterance && lastUtterance !== lastContext) {
-            fetchSuggestions();
+            void fetchSuggestions();
         }
-    }, [lastUtterance]);
+    }, [lastUtterance, lastContext]);
 
     return (
         <div className="suggestions-page">
@@ -70,17 +55,13 @@ export function SuggestionsPage() {
             </header>
 
             <main className="suggestions-content">
-                <SuggestionList
-                    suggestions={suggestions}
-                    isLoading={isLoading}
-                    error={error}
-                />
+                <SuggestionList suggestions={suggestions} isLoading={isLoading} error={error} />
             </main>
 
             <footer className="suggestions-footer">
                 <button
                     className="btn btn-primary btn-block"
-                    onClick={fetchSuggestions}
+                    onClick={() => void fetchSuggestions()}
                     disabled={isLoading || !lastUtterance}
                 >
                     {isLoading ? 'Generating...' : 'Refresh Suggestions'}

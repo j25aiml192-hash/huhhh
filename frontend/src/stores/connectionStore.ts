@@ -1,9 +1,3 @@
-/**
- * Connection Store
- *
- * Manages backend connectivity state and offline detection.
- */
-
 import { create } from 'zustand';
 
 export type ConnectionStatus =
@@ -16,26 +10,17 @@ export type ConnectionStatus =
 export type BackendHealth = 'ready' | 'loading' | 'unavailable' | 'unknown';
 
 interface ConnectionState {
-    // WebSocket connection
     wsStatus: ConnectionStatus;
     wsReconnectAttempts: number;
-
-    // Backend API
     backendHealth: BackendHealth;
     lastHealthCheck: string | null;
-
-    // Network
     isOnline: boolean;
     isOfflineMode: boolean;
-
-    // Actions
     setWsStatus: (status: ConnectionStatus) => void;
     setWsReconnectAttempts: (attempts: number) => void;
     setBackendHealth: (health: BackendHealth) => void;
     setIsOnline: (online: boolean) => void;
     setOfflineMode: (offline: boolean) => void;
-
-    // Computed
     canUseLiveFeatures: () => boolean;
     getStatusMessage: () => string;
 }
@@ -45,24 +30,23 @@ export const useConnectionStore = create<ConnectionState>()((set, get) => ({
     wsReconnectAttempts: 0,
     backendHealth: 'unknown',
     lastHealthCheck: null,
-    isOnline: navigator.onLine,
+    isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
     isOfflineMode: false,
 
-    setWsStatus: (status) => set({ wsStatus: status }),
-    setWsReconnectAttempts: (attempts) => set({ wsReconnectAttempts: attempts }),
-    setBackendHealth: (health) =>
+    setWsStatus: (status: ConnectionStatus): void => set({ wsStatus: status }),
+    setWsReconnectAttempts: (attempts: number): void => set({ wsReconnectAttempts: attempts }),
+    setBackendHealth: (health: BackendHealth): void =>
         set({ backendHealth: health, lastHealthCheck: new Date().toISOString() }),
-    setIsOnline: (online) => set({ isOnline: online }),
-    setOfflineMode: (offline) => set({ isOfflineMode: offline }),
+    setIsOnline: (online: boolean): void => set({ isOnline: online }),
+    setOfflineMode: (offline: boolean): void => set({ isOfflineMode: offline }),
 
-    canUseLiveFeatures: () => {
+    canUseLiveFeatures: (): boolean => {
         const { backendHealth, isOnline, isOfflineMode } = get();
         return !isOfflineMode && isOnline && backendHealth === 'ready';
     },
 
-    getStatusMessage: () => {
+    getStatusMessage: (): string => {
         const { wsStatus, backendHealth, isOnline, isOfflineMode } = get();
-
         if (!isOnline) return 'No network connection';
         if (isOfflineMode) return 'Offline mode (history only)';
         if (backendHealth === 'unavailable') return 'Backend not available';
@@ -74,14 +58,3 @@ export const useConnectionStore = create<ConnectionState>()((set, get) => ({
         return 'Ready';
     },
 }));
-
-// Network status listeners
-if (typeof window !== 'undefined') {
-    window.addEventListener('online', () => {
-        useConnectionStore.getState().setIsOnline(true);
-    });
-
-    window.addEventListener('offline', () => {
-        useConnectionStore.getState().setIsOnline(false);
-    });
-}

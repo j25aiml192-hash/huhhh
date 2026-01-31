@@ -1,51 +1,38 @@
-/**
- * History Page
- *
- * List of past sessions with search/filter.
- */
-
-import { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSessionStore, type Session } from '../stores/sessionStore';
 import './HistoryPage.css';
 
-export function HistoryPage() {
+export function HistoryPage(): React.ReactElement {
     const navigate = useNavigate();
     const { sessions, loadSessions, deleteSession, isLoading } = useSessionStore();
     const [searchQuery, setSearchQuery] = useState('');
 
-    // Load sessions on mount
     useEffect(() => {
-        loadSessions();
+        void loadSessions();
     }, [loadSessions]);
 
-    // Filter sessions
     const filteredSessions = sessions.filter((session) => {
         if (!searchQuery) return true;
         const query = searchQuery.toLowerCase();
-        return (
-            session.title?.toLowerCase().includes(query) ||
-            session.id.toLowerCase().includes(query)
-        );
+        return session.title?.toLowerCase().includes(query) || session.id.toLowerCase().includes(query);
     });
 
-    const handleSessionClick = (session: Session) => {
+    const handleSessionClick = (session: Session): void => {
         navigate(`/session/${session.id}`);
     };
 
-    const handleDelete = async (e: React.MouseEvent, sessionId: string) => {
+    const handleDelete = (e: React.MouseEvent, sessionId: string): void => {
         e.stopPropagation();
-        if (confirm('Delete this session? This cannot be undone.')) {
-            await deleteSession(sessionId);
+        if (confirm('Delete this session?')) {
+            void deleteSession(sessionId);
         }
     };
 
-    const formatDate = (dateStr: string) => {
+    const formatDate = (dateStr: string): string => {
         const date = new Date(dateStr);
         const today = new Date();
-        const isToday = date.toDateString() === today.toDateString();
-
-        if (isToday) {
+        if (date.toDateString() === today.toDateString()) {
             return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         }
         return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
@@ -64,57 +51,25 @@ export function HistoryPage() {
                     placeholder="Search sessions..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    aria-label="Search sessions"
                 />
             </div>
 
             {isLoading ? (
-                <div className="history-loading">
-                    <div className="loading" />
-                </div>
+                <div className="history-loading">Loading...</div>
             ) : filteredSessions.length === 0 ? (
-                <div className="history-empty">
-                    <p>No sessions found</p>
-                    {searchQuery && <p>Try a different search term</p>}
-                </div>
+                <div className="history-empty">No sessions found</div>
             ) : (
-                <ul className="session-list" role="list">
+                <ul className="session-list">
                     {filteredSessions.map((session) => (
                         <li key={session.id}>
-                            <button
-                                className="session-item"
-                                onClick={() => handleSessionClick(session)}
-                                aria-label={`Session: ${session.title || 'Untitled'}, ${session.entryCount} entries`}
-                            >
+                            <button className="session-item" onClick={() => handleSessionClick(session)}>
                                 <div className="session-content">
-                                    <span className="session-title">
-                                        {session.title || 'Untitled Session'}
-                                    </span>
-                                    <span className="session-meta">
-                                        {session.entryCount} entries • {formatDate(session.updatedAt)}
-                                    </span>
+                                    <span className="session-title">{session.title || 'Untitled Session'}</span>
+                                    <span className="session-meta">{session.entryCount} entries • {formatDate(session.updatedAt)}</span>
                                 </div>
                                 <div className="session-actions">
-                                    {session.isActive && (
-                                        <span className="badge badge-accent">Active</span>
-                                    )}
-                                    <button
-                                        className="btn btn-ghost btn-icon"
-                                        onClick={(e) => handleDelete(e, session.id)}
-                                        aria-label="Delete session"
-                                    >
-                                        <svg
-                                            viewBox="0 0 24 24"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            strokeWidth="2"
-                                            width="18"
-                                            height="18"
-                                        >
-                                            <polyline points="3 6 5 6 21 6" />
-                                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                                        </svg>
-                                    </button>
+                                    {session.isActive && <span className="badge">Active</span>}
+                                    <button className="btn btn-ghost" onClick={(e) => handleDelete(e, session.id)}>🗑️</button>
                                 </div>
                             </button>
                         </li>
