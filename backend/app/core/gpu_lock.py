@@ -71,3 +71,9 @@ class GPULock:
 
 # Global GPU lock instance
 gpu_lock = GPULock()
+
+
+def get_gpu_lock() -> GPULock:
+    """Get the singleton GPU lock."""
+    return gpu_lock
+

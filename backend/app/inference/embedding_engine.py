@@ -9,7 +9,6 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
@@ -32,19 +31,17 @@ class EmbeddingEngine:
     Embedding engine using sentence-transformers.
 
     Runs on CPU to preserve GPU VRAM for Whisper and LLM.
-    Thread-safe for concurrent access.
+    Loads models from HuggingFace cache (no local path logic).
     """
 
     def __init__(
         self,
         model_name: str = "all-MiniLM-L6-v2",
         device: str = "cpu",
-        models_dir: Optional[Path] = None,
         batch_size: int = 32,
     ):
         self._model_name = model_name
         self._device = device
-        self._models_dir = models_dir
         self._batch_size = batch_size
 
         self._model: Any = None
@@ -57,7 +54,7 @@ class EmbeddingEngine:
         self._total_generation_ms = 0.0
 
     async def load(self) -> bool:
-        """Load the embedding model."""
+        """Load the embedding model from HuggingFace cache."""
         async with self._lock:
             if self._loaded:
                 return True
@@ -68,27 +65,12 @@ class EmbeddingEngine:
 
                 from sentence_transformers import SentenceTransformer
 
-                # Try local path first, then download
-                if self._models_dir:
-                    local_path = self._models_dir / self._model_name
-                    if local_path.exists():
-                        self._model = await asyncio.to_thread(
-                            SentenceTransformer,
-                            str(local_path),
-                            device=self._device,
-                        )
-                    else:
-                        self._model = await asyncio.to_thread(
-                            SentenceTransformer,
-                            self._model_name,
-                            device=self._device,
-                        )
-                else:
-                    self._model = await asyncio.to_thread(
-                        SentenceTransformer,
-                        self._model_name,
-                        device=self._device,
-                    )
+                # Load from HuggingFace cache (no local path)
+                self._model = await asyncio.to_thread(
+                    SentenceTransformer,
+                    self._model_name,
+                    device=self._device,
+                )
 
                 elapsed = (time.monotonic() - start) * 1000
                 self._loaded = True
@@ -109,15 +91,7 @@ class EmbeddingEngine:
                 logger.info("Embedding model unloaded")
 
     async def embed(self, texts: list[str]) -> EmbeddingResult:
-        """
-        Generate embeddings for texts.
-
-        Args:
-            texts: List of texts to embed
-
-        Returns:
-            EmbeddingResult with embeddings
-        """
+        """Generate embeddings for texts."""
         if not self._loaded:
             raise RuntimeError("Embedding model not loaded")
 
@@ -203,7 +177,7 @@ def get_embedding_engine() -> EmbeddingEngine:
         _embedding_instance = EmbeddingEngine(
             model_name=settings.models.embedding_model,
             device=settings.models.embedding_device,
-            models_dir=settings.models.models_dir,
             batch_size=settings.models.embedding_batch_size,
         )
     return _embedding_instance
+

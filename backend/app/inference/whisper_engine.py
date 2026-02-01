@@ -9,7 +9,6 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
@@ -52,14 +51,12 @@ class WhisperEngine:
         model_name: str = "medium.en",
         device: str = "cuda",
         compute_type: str = "float16",
-        models_dir: Optional[Path] = None,
         beam_size: int = 1,
         language: str = "en",
     ):
         self._model_name = model_name
         self._device = device
         self._compute_type = compute_type
-        self._models_dir = models_dir
         self._beam_size = beam_size
         self._language = language
 
@@ -73,7 +70,7 @@ class WhisperEngine:
         self._total_transcriptions = 0
 
     async def load(self) -> bool:
-        """Load the Whisper model."""
+        """Load the Whisper model (via HuggingFace cache)."""
         async with self._lock:
             if self._loaded:
                 return True
@@ -82,26 +79,20 @@ class WhisperEngine:
                 logger.info(f"Loading Whisper model: {self._model_name}")
                 start = time.monotonic()
 
-                # Import here to avoid slow startup
                 from faster_whisper import WhisperModel
 
-                # Build model path
-                if self._models_dir:
-                    model_path = str(self._models_dir / self._model_name)
-                else:
-                    model_path = self._model_name
-
-                # Load model
+                # IMPORTANT:
+                # Pass ONLY the model name (not a path)
                 self._model = await asyncio.to_thread(
                     WhisperModel,
-                    model_path,
+                    self._model_name,
                     device=self._device,
                     compute_type=self._compute_type,
-                    download_root=str(self._models_dir) if self._models_dir else None,
                 )
 
                 elapsed = (time.monotonic() - start) * 1000
                 self._loaded = True
+
                 logger.info(f"Whisper loaded in {elapsed:.0f}ms")
                 return True
 
@@ -117,7 +108,6 @@ class WhisperEngine:
                 self._model = None
                 self._loaded = False
 
-                # Force CUDA cleanup
                 try:
                     import torch
                     if torch.cuda.is_available():
@@ -133,29 +123,17 @@ class WhisperEngine:
         prompt: str = "",
         is_partial: bool = False,
     ) -> TranscriptionResult:
-        """
-        Transcribe audio.
-
-        Args:
-            audio: Audio data (numpy array or raw bytes)
-            prompt: Optional context prompt
-            is_partial: Whether this is a partial transcription
-
-        Returns:
-            TranscriptionResult with text and metadata
-        """
+        """Transcribe audio."""
         if not self._loaded:
             raise RuntimeError("Whisper model not loaded")
 
-        # Convert bytes to numpy if needed
         if isinstance(audio, bytes):
             audio = np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768.0
 
-        audio_duration_ms = len(audio) / 16.0  # 16kHz = 16 samples/ms
+        audio_duration_ms = len(audio) / 16.0  # 16kHz
 
         start = time.monotonic()
 
-        # Run transcription in thread pool
         segments_list, info = await asyncio.to_thread(
             self._model.transcribe,
             audio,
@@ -166,21 +144,21 @@ class WhisperEngine:
             vad_parameters={"min_silence_duration_ms": 500},
         )
 
-        # Convert generator to list
         segments = []
         full_text_parts = []
         total_confidence = 0.0
         segment_count = 0
 
         for segment in segments_list:
-            segments.append({
-                "start": segment.start,
-                "end": segment.end,
-                "text": segment.text.strip(),
-            })
+            segments.append(
+                {
+                    "start": segment.start,
+                    "end": segment.end,
+                    "text": segment.text.strip(),
+                }
+            )
             full_text_parts.append(segment.text.strip())
 
-            # Approximate confidence from avg_logprob
             if hasattr(segment, "avg_logprob"):
                 total_confidence += np.exp(segment.avg_logprob)
                 segment_count += 1
@@ -190,15 +168,9 @@ class WhisperEngine:
 
         inference_ms = (time.monotonic() - start) * 1000
 
-        # Update stats
         self._total_audio_ms += audio_duration_ms
         self._total_inference_ms += inference_ms
         self._total_transcriptions += 1
-
-        logger.debug(
-            f"Transcribed: {len(full_text)} chars in {inference_ms:.0f}ms "
-            f"(audio: {audio_duration_ms:.0f}ms, RTF: {inference_ms/audio_duration_ms:.2f})"
-        )
 
         return TranscriptionResult(
             text=full_text,
@@ -213,30 +185,13 @@ class WhisperEngine:
     def is_loaded(self) -> bool:
         return self._loaded
 
-    @property
-    def stats(self) -> dict:
-        """Engine statistics."""
-        return {
-            "loaded": self._loaded,
-            "model": self._model_name,
-            "device": self._device,
-            "total_transcriptions": self._total_transcriptions,
-            "total_audio_ms": self._total_audio_ms,
-            "total_inference_ms": self._total_inference_ms,
-            "rtf": (
-                self._total_inference_ms / self._total_audio_ms
-                if self._total_audio_ms > 0
-                else 0.0
-            ),
-        }
 
+# ------------------ Singleton ------------------
 
-# Singleton
 _whisper_instance: Optional[WhisperEngine] = None
 
 
 def get_whisper_engine() -> WhisperEngine:
-    """Get or create singleton WhisperEngine."""
     global _whisper_instance
     if _whisper_instance is None:
         from app.config import get_settings
@@ -246,8 +201,13 @@ def get_whisper_engine() -> WhisperEngine:
             model_name=settings.models.whisper_model,
             device=settings.models.whisper_device,
             compute_type=settings.models.whisper_compute_type,
-            models_dir=settings.models.models_dir,
             beam_size=settings.models.whisper_beam_size,
             language=settings.models.whisper_language,
         )
     return _whisper_instance
+
+
+# ---- exported singleton accessor ----
+# Use get_whisper_engine() function instead of module-level instance
+# to avoid import-time side effects
+

@@ -226,7 +226,8 @@ def get_inference_queue() -> InferenceQueue:
     """Get or create the singleton inference queue."""
     global _queue_instance
     if _queue_instance is None:
-        from .config import get_settings
+        from app.config import get_settings
+
 
         settings = get_settings()
         _queue_instance = InferenceQueue(

@@ -7,8 +7,8 @@ For real-time streaming, use the WebSocket endpoint.
 
 from fastapi import APIRouter, File, UploadFile
 
-from app.core.gpu_lock import gpu_lock
-from app.inference.whisper_engine import whisper_engine
+from app.core.gpu_lock import get_gpu_lock
+from app.inference.whisper_engine import get_whisper_engine
 
 router = APIRouter()
 
@@ -34,10 +34,13 @@ async def transcribe_audio(
     audio_data = await audio.read()
 
     # Acquire GPU lock for thread-safe inference
+    gpu_lock = get_gpu_lock()
+    whisper = get_whisper_engine()
+
     async with gpu_lock:
-        result = whisper_engine.transcribe(
-            audio_data=audio_data,
-            initial_prompt=context_hint if context_hint else None,
+        result = await whisper.transcribe(
+            audio_data,
+            prompt=context_hint if context_hint else "",
         )
 
     return result.to_dict()
@@ -53,10 +56,14 @@ async def transcribe_chunk(
 
     Expects 16kHz mono int16 PCM audio.
     """
+    gpu_lock = get_gpu_lock()
+    whisper = get_whisper_engine()
+
     async with gpu_lock:
-        result = whisper_engine.transcribe_stream(
-            audio_chunk=audio_chunk,
-            context_hint=context_hint if context_hint else None,
+        result = await whisper.transcribe(
+            audio_chunk,
+            prompt=context_hint if context_hint else "",
+            is_partial=True,
         )
 
     return result.to_dict()

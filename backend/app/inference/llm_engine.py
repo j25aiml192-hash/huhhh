@@ -53,13 +53,13 @@ class LLMEngine:
 
     def __init__(
         self,
-        model_path: str | Path,
-        n_ctx: int = 2048,
-        n_gpu_layers: int = 35,
-        n_batch: int = 256,
-        max_tokens: int = 128,
+        model_path: Path,
+        n_ctx: int,
+        n_gpu_layers: int,
+        n_batch: int,
+        max_tokens: int,
     ):
-        self._model_path = Path(model_path)
+        self._model_path = model_path.resolve()
         self._n_ctx = n_ctx
         self._n_gpu_layers = n_gpu_layers
         self._n_batch = n_batch
@@ -81,11 +81,11 @@ class LLMEngine:
                 return True
 
             if not self._model_path.exists():
-                logger.warning(f"LLM model not found: {self._model_path}")
+                logger.error(f"LLM model file does NOT exist: {self._model_path}")
                 return False
 
             try:
-                logger.info(f"Loading LLM: {self._model_path.name}")
+                logger.info(f"Loading LLM from: {self._model_path}")
                 start = time.monotonic()
 
                 from llama_cpp import Llama
@@ -101,7 +101,7 @@ class LLMEngine:
 
                 elapsed = (time.monotonic() - start) * 1000
                 self._loaded = True
-                logger.info(f"LLM loaded in {elapsed:.0f}ms")
+                logger.info(f"LLM loaded successfully in {elapsed:.0f}ms")
                 return True
 
             except Exception as e:
@@ -131,17 +131,7 @@ class LLMEngine:
         context: str = "",
         n_suggestions: int = 3,
     ) -> SuggestionResult:
-        """
-        Generate response suggestions.
-
-        Args:
-            last_utterance: What the other person just said
-            context: Recent conversation context
-            n_suggestions: Number of suggestions to generate
-
-        Returns:
-            SuggestionResult with suggestions
-        """
+        """Generate response suggestions."""
         if not self._loaded:
             return SuggestionResult(
                 suggestions=FALLBACK_SUGGESTIONS[:n_suggestions],
@@ -150,13 +140,10 @@ class LLMEngine:
                 tokens_generated=0,
             )
 
-        # Build prompt
         prompt = self._build_prompt(last_utterance, context, n_suggestions)
-
         start = time.monotonic()
 
         try:
-            # Generate
             output = await asyncio.to_thread(
                 self._model,
                 prompt,
@@ -170,17 +157,11 @@ class LLMEngine:
             raw_text = output["choices"][0]["text"]
             tokens = output["usage"]["completion_tokens"]
 
-            # Parse suggestions
             suggestions = self._parse_suggestions(raw_text, n_suggestions)
 
-            # Update stats
             self._total_generations += 1
             self._total_tokens += tokens
             self._total_generation_ms += generation_ms
-
-            logger.debug(
-                f"Generated {len(suggestions)} suggestions in {generation_ms:.0f}ms"
-            )
 
             return SuggestionResult(
                 suggestions=suggestions,
@@ -198,91 +179,58 @@ class LLMEngine:
                 tokens_generated=0,
             )
 
-    def _build_prompt(
-        self, last_utterance: str, context: str, n_suggestions: int
-    ) -> str:
-        """Build the LLM prompt."""
+    def _build_prompt(self, last_utterance: str, context: str, n: int) -> str:
         system = (
             "You are helping a deaf user respond in conversation. "
             "Generate short, natural responses they could say."
         )
 
-        user_content = f'They said: "{last_utterance}"'
+        user = f'They said: "{last_utterance}"'
         if context:
-            user_content = f"Context:\n{context}\n\n{user_content}"
+            user = f"Context:\n{context}\n\n{user}"
 
-        user_content += f"\n\nSuggest {n_suggestions} brief responses:"
+        user += f"\n\nSuggest {n} brief responses:"
 
-        # Llama-3 instruction format
-        prompt = f"""<|begin_of_text|><|start_header_id|>system<|end_header_id|>
+        return f"""<|begin_of_text|><|start_header_id|>system<|end_header_id|>
 {system}<|eot_id|><|start_header_id|>user<|end_header_id|>
-{user_content}<|eot_id|><|start_header_id|>assistant<|end_header_id|>
+{user}<|eot_id|><|start_header_id|>assistant<|end_header_id|>
 """
-        return prompt
 
-    def _parse_suggestions(self, raw_text: str, n_suggestions: int) -> list[str]:
-        """Parse LLM output into suggestion list."""
+    def _parse_suggestions(self, raw_text: str, n: int) -> list[str]:
         suggestions = []
-        lines = raw_text.strip().split("\n")
-
-        for line in lines:
-            line = line.strip()
-            # Remove numbering
-            if line and line[0].isdigit():
-                line = line.lstrip("0123456789.)-] ").strip()
-            # Remove quotes
-            line = line.strip('"\'')
-            # Skip empty or very short
+        for line in raw_text.splitlines():
+            line = line.strip().lstrip("0123456789.-) ").strip("\"'")
             if len(line) > 5:
                 suggestions.append(line)
-            if len(suggestions) >= n_suggestions:
+            if len(suggestions) >= n:
                 break
 
-        # Pad with fallbacks if needed
-        while len(suggestions) < n_suggestions:
-            idx = len(suggestions) % len(FALLBACK_SUGGESTIONS)
-            suggestions.append(FALLBACK_SUGGESTIONS[idx])
+        while len(suggestions) < n:
+            suggestions.append(FALLBACK_SUGGESTIONS[len(suggestions)])
 
-        return suggestions[:n_suggestions]
-
-    @property
-    def is_loaded(self) -> bool:
-        return self._loaded
-
-    @property
-    def stats(self) -> dict:
-        """Engine statistics."""
-        return {
-            "loaded": self._loaded,
-            "model": self._model_path.name if self._loaded else None,
-            "total_generations": self._total_generations,
-            "total_tokens": self._total_tokens,
-            "total_generation_ms": self._total_generation_ms,
-            "avg_tokens_per_gen": (
-                self._total_tokens / self._total_generations
-                if self._total_generations > 0
-                else 0.0
-            ),
-        }
+        return suggestions[:n]
 
 
-# Singleton
+# =========================
+# SINGLETON
+# =========================
+
 _llm_instance: Optional[LLMEngine] = None
 
 
 def get_llm_engine() -> LLMEngine:
-    """Get or create singleton LLMEngine."""
     global _llm_instance
     if _llm_instance is None:
         from app.config import get_settings
 
         settings = get_settings()
-        model_path = settings.models.models_dir / settings.models.llm_model
+
         _llm_instance = LLMEngine(
-            model_path=model_path,
+            model_path=settings.models.llm_model_path,
             n_ctx=settings.models.llm_n_ctx,
             n_gpu_layers=settings.models.llm_n_gpu_layers,
             n_batch=settings.models.llm_n_batch,
             max_tokens=settings.models.llm_max_tokens,
         )
+
     return _llm_instance

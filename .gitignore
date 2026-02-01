@@ -51,9 +51,10 @@ yarn-debug.log*
 yarn-error.log*
 
 # Models (large files)
-backend/models/*.bin
-backend/models/*.gguf
-backend/models/*.safetensors
+backend/models/**/*.bin
+backend/models/**/*.gguf
+backend/models/**/*.safetensors
+*.gguf
 backend/models/whisper-*/
 backend/models/all-MiniLM-*/
 

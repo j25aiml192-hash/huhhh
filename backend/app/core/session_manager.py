@@ -327,7 +327,8 @@ def get_session_manager() -> SessionManager:
     """Get or create singleton SessionManager."""
     global _manager_instance
     if _manager_instance is None:
-        from .config import get_settings
+        from app.config import get_settings
+
 
         settings = get_settings()
         _manager_instance = SessionManager(

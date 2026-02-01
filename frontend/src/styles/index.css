@@ -1,89 +1,21 @@
-/* Base styles */
-*,
-*::before,
-*::after {
-    box-sizing: border-box;
-    margin: 0;
-    padding: 0;
+@import './fonts.css';
+@import './tailwind.css';
+@import './theme.css';
+
+/* Custom scrollbar styling */
+::-webkit-scrollbar {
+    width: 8px;
 }
 
-:root {
-    --color-bg-primary: #0d0e10;
-    --color-bg-secondary: #14161a;
-    --color-text-primary: #e8eaed;
-    --color-text-secondary: #a8adb5;
-    --color-text-tertiary: #6b7280;
-    --color-accent: #4a8fa8;
-    --color-error: #c45c5c;
-    --color-border: #2e333b;
-    --color-surface: #22262e;
-    --space-1: 0.25rem;
-    --space-2: 0.5rem;
-    --space-3: 0.75rem;
-    --space-4: 1rem;
-    --space-6: 1.5rem;
-    --radius-md: 8px;
-    --font-size-sm: 0.875rem;
-    --font-size-lg: 1.125rem;
-    --font-size-2xl: 1.5rem;
+::-webkit-scrollbar-track {
+    background: transparent;
 }
 
-body {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    background: var(--color-bg-primary);
-    color: var(--color-text-primary);
-    line-height: 1.5;
-    min-height: 100vh;
+::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.1);
+    border-radius: 4px;
 }
 
-.btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: var(--space-3) var(--space-4);
-    font-family: inherit;
-    font-size: 1rem;
-    font-weight: 500;
-    border: 1px solid transparent;
-    border-radius: var(--radius-md);
-    cursor: pointer;
-}
-
-.btn-primary {
-    background: var(--color-accent);
-    color: #000;
-}
-
-.btn-secondary {
-    background: var(--color-surface);
-    color: var(--color-text-primary);
-    border-color: var(--color-border);
-}
-
-.btn-danger {
-    background: var(--color-error);
-    color: var(--color-text-primary);
-}
-
-.btn-block {
-    display: flex;
-    width: 100%;
-}
-
-input,
-select {
-    width: 100%;
-    padding: var(--space-3);
-    font-family: inherit;
-    font-size: 1rem;
-    color: var(--color-text-primary);
-    background: var(--color-bg-secondary);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-}
-
-input[type="checkbox"] {
-    width: 24px;
-    height: 24px;
-    accent-color: var(--color-accent);
+::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.15);
 }
